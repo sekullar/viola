@@ -1,0 +1,231 @@
+/*
+ * Viola tasarım sistemi — tokenlar.
+ * Değerler, mevcut Viola APK'sından (v1.0) çıkarıldı.
+ * Tailwind v4: @theme içindeki değişkenler hem CSS değişkeni hem yardımcı sınıf olur
+ * (ör. bg-viola-bg, text-viola-muted).
+ */
+@theme {
+  --color-viola-bg: #0a0a0a;
+  --color-viola-surface: #111114;
+  --color-viola-surface-2: #1c1c1c;
+  --color-viola-border: #1e1e1e;
+  --color-viola-track: #2c2c2c;
+
+  --color-viola-primary: #9e00b3;
+  --color-viola-primary-dark: #6b0079;
+
+  --color-viola-player-bg: #0d0010;
+  --color-viola-mini-bg: #1a0820;
+  --color-viola-mini-border: #2a1035;
+  --color-viola-art-1: #2a0838;
+  --color-viola-art-2: #5a1070;
+
+  --color-viola-text: #f2f2f0;
+  --color-viola-muted: #606060;
+  --color-viola-dim: #484848;
+  --color-viola-faint: #383838;
+
+  --font-sans: "Plus Jakarta Sans Variable", ui-sans-serif, system-ui, sans-serif;
+  --font-display: "Plus Jakarta Sans Variable", ui-sans-serif, system-ui, sans-serif;
+
+  --radius-viola-card: 0.75rem;
+  --radius-viola-control: 1rem;
+  --radius-viola-sheet: 1.5rem;
+
+  --ease-viola: cubic-bezier(0.25, 0.1, 0.25, 1);
+  /* Güçlü yavaşlayan çıkış (iOS sheet eğrisi): hızlı başlar, uzun süre yumuşakça oturur. */
+  --ease-sheet-close: cubic-bezier(0.4, 0, 0.2, 1);
+  --ease-out-strong: cubic-bezier(0.32, 0.72, 0, 1);
+  /* Yumuşak spring (~%0.6 aşma, 900ms için ayarlı): açılışlarda canlılık verir. */
+  --ease-spring: linear(0, 0.0271, 0.0941, 0.1838, 0.2838, 0.3854, 0.483, 0.573, 0.6535, 0.7236, 0.7835, 0.8336, 0.8748, 0.908, 0.9344, 0.955, 0.9708, 0.9825, 0.9911, 0.9972, 1.0013, 1.0039, 1.0054, 1.0061, 1.0063, 1.0061, 1.0056, 1.005, 1.0044, 1.0038, 1.0032, 1.0026, 1.0021, 1.0017, 1.0013, 1.001, 1.0008, 1.0006, 1.0004, 1.0003, 1.0002, 1.0001, 1, 1, 1);
+}
+
+:root {
+  color-scheme: dark;
+  /* Capacitor safe-area eklentisi bu değişkenleri doldurur; yoksa env() devreye girer. */
+  --viola-safe-top: env(safe-area-inset-top, 0px);
+  --viola-safe-bottom: env(safe-area-inset-bottom, 0px);
+  /* Varsayılan hareket süreleri; ayarlardan (motion.ts) üzerine yazılır. */
+  --dur-sheet-open: 900ms;
+  --dur-sheet-close: 640ms;
+  --dur-press: 600ms;
+  --dur-page: 450ms;
+  --bg-scale: 0.06;
+  --scrim-opacity: 0.6;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  background: var(--color-viola-bg);
+  color: var(--color-viola-text);
+  overscroll-behavior: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+/*
+ * Performans kuralı: animasyonlarda yalnızca transform ve opacity kullan.
+ * border-radius, box-shadow, filter, gradient animasyonla DEĞİŞMEZ (repaint yapar).
+ */
+.viola-sheet {
+  will-change: transform;
+  contain: layout paint;
+  /* Spring hedefi aşabilir (ayarlardan artırılabilir); alttan boşluk görünmesin diye sheet aşağı taşırılır. */
+  bottom: -20vh;
+  padding-bottom: 20vh;
+}
+
+/* Bırakınca yaylanarak geri döner, basarken anında tepki verir. */
+.viola-press {
+  transition: transform var(--dur-press) var(--ease-spring), opacity 200ms var(--ease-out-strong);
+}
+
+/* Ayarlar ekranı kaydırıcısı */
+.viola-range {
+  appearance: none;
+  height: 4px;
+  border-radius: 9999px;
+  background: var(--color-viola-track);
+  outline: none;
+  touch-action: pan-y;
+}
+.viola-range::-webkit-slider-thumb {
+  appearance: none;
+  width: 22px;
+  height: 22px;
+  border-radius: 9999px;
+  background: var(--color-viola-primary);
+  border: 3px solid var(--color-viola-text);
+}
+.viola-press:active {
+  transform: scale(0.94);
+  transition-duration: 60ms;
+}
+
+/* Arkadaki uygulama katmanı: oynatıcı açılırken küçülür (transform), köşeleri sabit yuvarlak. */
+.viola-app {
+  border-radius: 28px;
+  overflow: hidden;
+  will-change: transform;
+  transform-origin: 50% 40%;
+}
+
+/* Sayfa girişi: yukarı kayarak belirir. Yönlü varyant ayarlar gibi "içeri giren" sayfalar için. */
+@keyframes viola-enter-up {
+  from { opacity: 0; transform: translateY(18px); }
+  to   { opacity: 1; transform: none; }
+}
+@keyframes viola-enter-right {
+  from { opacity: 0; transform: translateX(32px); }
+  to   { opacity: 1; transform: none; }
+}
+.viola-page {
+  animation: viola-enter-up var(--dur-page) var(--ease-out-strong) both;
+}
+.viola-page-right {
+  animation: viola-enter-right var(--dur-page) var(--ease-spring) both;
+}
+/* Liste öğeleri sırayla girer: öğeye style={{ "--i": index }} ver. */
+.viola-stagger {
+  animation: viola-enter-up var(--dur-page) var(--ease-out-strong) both;
+  animation-delay: calc(var(--i, 0) * 60ms + 80ms);
+}
+
+.viola-scroll-x {
+  scrollbar-width: none;
+}
+.viola-scroll-x::-webkit-scrollbar {
+  display: none;
+}
+
+/* Parmakla sürüklerken geçişler kapanır; sheet, karartma ve arka sayfa parmağı birebir takip eder. */
+[data-dragging] .viola-sheet,
+[data-dragging] .viola-scrim,
+[data-dragging] .viola-app {
+  transition: none !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .viola-sheet,
+  .viola-scrim,
+  .viola-press,
+  .viola-app {
+    transition: none !important;
+  }
+  /* Bileşenlerdeki satır içi geçişler (menü, ilerleme çubuğu, kapak tonu, anahtar) de anında olsun. */
+  * {
+    transition-duration: 0ms !important;
+  }
+  .viola-page,
+  .viola-page-right,
+  .viola-stagger {
+    animation: none !important;
+  }
+}
+
+/* Çalma/duraklatma gibi büyük butonlar: zıplamasız, kısa ve yumuşak geri dönüş (spring yok). */
+.viola-press-soft {
+  transition: transform 260ms var(--ease-out-strong), opacity 200ms var(--ease-out-strong);
+}
+.viola-press-soft:active {
+  transform: scale(0.97);
+  transition-duration: 80ms;
+}
+@media (prefers-reduced-motion: reduce) {
+  .viola-press-soft { transition: none !important; }
+}
+
+/* Alttan açılan paneller (şarkı menüsü, kuyruk) ve karartması. */
+@keyframes viola-sheet-in {
+  from { transform: translateY(100%); }
+  to { transform: translateY(0); }
+}
+@keyframes viola-fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+.viola-panel-in {
+  animation: viola-sheet-in 420ms var(--ease-spring) both;
+}
+.viola-fade-in {
+  animation: viola-fade-in 220ms linear both;
+}
+@media (prefers-reduced-motion: reduce) {
+  .viola-panel-in, .viola-fade-in { animation: none !important; }
+}
+
+/* Kapak çevirme (çift dokunma): yaylanan 3D dönüş; "hareketi azalt"ta düz geçiş. */
+.viola-flip { perspective: 1000px; }
+.viola-flip-inner {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  transform-style: preserve-3d;
+  transition: transform 750ms var(--ease-spring);
+}
+.viola-flip[data-flipped] .viola-flip-inner { transform: rotateY(180deg); }
+.viola-flip-face {
+  position: absolute;
+  inset: 0;
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+}
+.viola-flip-back { transform: rotateY(180deg); }
+@media (prefers-reduced-motion: reduce) {
+  .viola-flip-inner { transition: none !important; }
+}
+
+/* PlayerSheet ısınma: görünmez tek boyama turu (taban stil kapalı kalır, bitince geçişsiz geri döner). */
+@keyframes viola-sheet-warm {
+  from, to { visibility: visible; transform: translateY(0); opacity: 0.01; }
+}
+
+/* Oynatıcıda şarkı değişimi: kapak çapraz geçer, başlık hafifçe yukarı kayarak belirir. */
+@keyframes viola-fade-in { from { opacity: 0; } to { opacity: 1; } }
+@keyframes viola-text-in { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+.viola-fade-in { animation: viola-fade-in 700ms var(--ease-sheet-close) both; }
+.viola-text-in { animation: viola-text-in 520ms var(--ease-out-strong) both; }
+@media (prefers-reduced-motion: reduce) {
+  .viola-fade-in, .viola-text-in { animation: none; }
+}

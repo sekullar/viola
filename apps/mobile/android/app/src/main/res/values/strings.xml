@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Viola</string>
+    <string name="title_activity_main">Viola</string>
+    <string name="package_name">com.viola.app</string>
+    <string name="custom_url_scheme">com.viola.app</string>
+</resources>

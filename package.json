@@ -1,0 +1,11 @@
+{
+  "name": "viola",
+  "private": true,
+  "version": "0.1.0",
+  "workspaces": ["packages/*", "apps/*"],
+  "scripts": {
+    "dev": "npm run dev -w @viola/mobile",
+    "build": "npm run build -w @viola/mobile",
+    "typecheck": "npm run typecheck -w @viola/ui && npm run typecheck -w @viola/mobile"
+  }
+}

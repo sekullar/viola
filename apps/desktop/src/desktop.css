@@ -1,0 +1,172 @@
+@import "../../mobile/src/index.css";
+@source "./";
+
+:root {
+  --viola-safe-top: 0px;
+  --viola-safe-bottom: 0px;
+  --viola-desktop-bg: #0a0a0c;
+  --viola-desktop-stage: #101013;
+  --viola-desktop-elevated: #17171b;
+  --viola-desktop-border: rgba(255, 255, 255, 0.07);
+  --viola-desktop-border-strong: rgba(255, 255, 255, 0.13);
+  --viola-desktop-text-secondary: #a1a0aa;
+  --viola-desktop-text-muted: #72717b;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  overflow: hidden;
+  background: var(--viola-desktop-bg);
+  color: var(--color-viola-text);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  user-select: none;
+}
+
+input,
+textarea,
+[data-selectable] {
+  user-select: text;
+}
+
+::selection {
+  background: color-mix(in oklab, var(--color-viola-primary) 50%, transparent);
+  color: var(--color-viola-text);
+}
+
+:focus-visible {
+  outline: 2px solid color-mix(in oklab, var(--color-viola-primary) 80%, white);
+  outline-offset: 2px;
+}
+
+.viola-tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+.viola-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.14) transparent;
+}
+.viola-scroll::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+.viola-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+.viola-scroll::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.12);
+  border-radius: 9999px;
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+.viola-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.24);
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+
+@keyframes viola-stage-in {
+  from {
+    opacity: 0;
+    transform: translateY(16px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.viola-stage-in {
+  animation: viola-stage-in 260ms var(--ease-out-strong) both;
+}
+
+@keyframes viola-drawer-in {
+  from {
+    opacity: 0;
+    transform: translateX(18px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.viola-drawer-in {
+  animation: viola-drawer-in 220ms var(--ease-out-strong) both;
+}
+
+@keyframes viola-eq-bar {
+  0%, 100% {
+    transform: scaleY(0.28);
+  }
+  45% {
+    transform: scaleY(1);
+  }
+  75% {
+    transform: scaleY(0.5);
+  }
+}
+
+.viola-eq-bar {
+  transform-origin: bottom;
+  animation: viola-eq-bar 1.05s var(--ease-viola) infinite;
+}
+
+/* Mobil TrackMenuProvider alt sayfasını masaüstünde ortalanmış pencere olarak sun. */
+@media (min-width: 768px) {
+  [role="dialog"][aria-label="Şarkı menüsü"] {
+    left: 50% !important;
+    right: auto !important;
+    top: 50% !important;
+    bottom: auto !important;
+    width: min(400px, calc(100vw - 2rem)) !important;
+    max-height: min(540px, calc(100vh - 4rem)) !important;
+    transform: translate(-50%, -50%) !important;
+    border-radius: 0.875rem !important;
+    border: 1px solid var(--viola-desktop-border-strong) !important;
+    padding-bottom: 0.75rem !important;
+    box-shadow: 0 24px 64px rgba(0, 0, 0, 0.68) !important;
+    animation: viola-fade-in 160ms var(--ease-out-strong) both !important;
+  }
+  [role="dialog"][aria-label="Şarkı menüsü"] > div:first-child {
+    display: none;
+  }
+}
+
+.viola-vol-range {
+  appearance: none;
+  height: 4px;
+  border-radius: 9999px;
+  outline: none;
+  cursor: pointer;
+}
+.viola-vol-range::-webkit-slider-thumb {
+  appearance: none;
+  width: 11px;
+  height: 11px;
+  border-radius: 9999px;
+  background: var(--color-viola-text);
+  transition: transform 150ms var(--ease-out-strong);
+}
+.viola-vol-range:hover::-webkit-slider-thumb {
+  transform: scale(1.15);
+}
+.viola-vol-range::-moz-range-thumb {
+  width: 11px;
+  height: 11px;
+  border: none;
+  border-radius: 9999px;
+  background: var(--color-viola-text);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .viola-stage-in,
+  .viola-drawer-in,
+  .viola-eq-bar {
+    animation: none !important;
+  }
+}

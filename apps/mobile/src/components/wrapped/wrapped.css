@@ -1,0 +1,169 @@
+/*
+ * Viola Wrapped — tam ekran hikâye animasyonları.
+ * Performans kuralı: yalnızca transform ve opacity animasyonlanır.
+ */
+
+/* Slayt girişleri: ileri / geri yönlü yaylı geçiş */
+@keyframes wr-slide-next {
+  from { opacity: 0; transform: translate3d(42px, 0, 0) scale(0.97); }
+  to   { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+}
+@keyframes wr-slide-prev {
+  from { opacity: 0; transform: translate3d(-42px, 0, 0) scale(0.97); }
+  to   { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+}
+.wr-slide-next {
+  animation: wr-slide-next 620ms var(--ease-spring) both;
+  will-change: transform, opacity;
+}
+.wr-slide-prev {
+  animation: wr-slide-prev 620ms var(--ease-spring) both;
+  will-change: transform, opacity;
+}
+
+/* Kademeli yaylı eleman girişi (her slayt kendi stiliyle) */
+@keyframes wr-pop-up {
+  from { opacity: 0; transform: translate3d(0, 28px, 0) scale(0.94); }
+  to   { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+}
+@keyframes wr-pop-scale {
+  from { opacity: 0; transform: scale(0.76); }
+  to   { opacity: 1; transform: scale(1); }
+}
+@keyframes wr-row-in {
+  from { opacity: 0; transform: translate3d(-26px, 0, 0); }
+  to   { opacity: 1; transform: translate3d(0, 0, 0); }
+}
+@keyframes wr-bar-up {
+  from { transform: scaleY(0.02); opacity: 0.4; }
+  to   { transform: scaleY(1); opacity: 1; }
+}
+@keyframes wr-bar-right {
+  from { transform: scaleX(0); }
+  to   { transform: scaleX(1); }
+}
+@keyframes wr-cell-pop {
+  from { opacity: 0; transform: scale(0.35); }
+  to   { opacity: 1; transform: scale(1); }
+}
+@keyframes wr-card-flip-in {
+  from { opacity: 0; transform: translate3d(0, 24px, 0) rotate(-3deg) scale(0.9); }
+  to   { opacity: 1; transform: translate3d(0, 0, 0) rotate(0deg) scale(1); }
+}
+
+.wr-pop-up {
+  animation: wr-pop-up 700ms var(--ease-spring) calc(var(--d, 0) * 90ms) both;
+  will-change: transform, opacity;
+}
+.wr-pop-scale {
+  animation: wr-pop-scale 780ms var(--ease-spring) calc(var(--d, 0) * 95ms) both;
+  will-change: transform, opacity;
+}
+.wr-row-in {
+  animation: wr-row-in 640ms var(--ease-spring) calc(var(--d, 0) * 85ms + 100ms) both;
+  will-change: transform, opacity;
+}
+.wr-bar-up {
+  transform-origin: bottom center;
+  animation: wr-bar-up 820ms var(--ease-spring) calc(var(--d, 0) * 70ms + 140ms) both;
+  will-change: transform, opacity;
+}
+.wr-bar-right {
+  transform-origin: left center;
+  animation: wr-bar-right 860ms var(--ease-spring) calc(var(--d, 0) * 85ms + 200ms) both;
+  will-change: transform;
+}
+.wr-cell-pop {
+  animation: wr-cell-pop 520ms var(--ease-spring) calc(var(--d, 0) * 28ms + 120ms) both;
+  will-change: transform, opacity;
+}
+.wr-card-reveal {
+  animation: wr-card-flip-in 860ms var(--ease-spring) 120ms both;
+  will-change: transform, opacity;
+}
+
+/* Sürekli atmosfer animasyonları */
+@keyframes wr-bg-drift-a {
+  0%, 100% { transform: translate3d(-10%, -8%, 0) scale(1.06) rotate(0deg); }
+  50%      { transform: translate3d(12%, 10%, 0) scale(1.18) rotate(16deg); }
+}
+@keyframes wr-bg-drift-b {
+  0%, 100% { transform: translate3d(10%, 8%, 0) scale(1.1) rotate(0deg); }
+  50%      { transform: translate3d(-12%, -10%, 0) scale(0.96) rotate(-14deg); }
+}
+@keyframes wr-spin-slow {
+  from { transform: rotate(0deg); }
+  to   { transform: rotate(360deg); }
+}
+@keyframes wr-spin-reverse {
+  from { transform: rotate(360deg); }
+  to   { transform: rotate(0deg); }
+}
+@keyframes wr-float {
+  0%, 100% { transform: translate3d(0, 0, 0); }
+  50%      { transform: translate3d(0, -10px, 0); }
+}
+@keyframes wr-pulse-ring {
+  0%   { transform: scale(0.86); opacity: 0.55; }
+  80%  { transform: scale(1.42); opacity: 0; }
+  100% { transform: scale(1.42); opacity: 0; }
+}
+@keyframes wr-particle {
+  0%, 100% { transform: translate3d(0, 0, 0) scale(0.75); opacity: 0.25; }
+  50%      { transform: translate3d(var(--px, 8px), var(--py, -16px), 0) scale(1.25); opacity: 0.92; }
+}
+
+.wr-bg-a {
+  animation: wr-bg-drift-a 16s ease-in-out infinite;
+  will-change: transform;
+}
+.wr-bg-b {
+  animation: wr-bg-drift-b 20s ease-in-out infinite;
+  will-change: transform;
+}
+.wr-spin-slow {
+  animation: wr-spin-slow 24s linear infinite;
+  will-change: transform;
+}
+.wr-spin-reverse {
+  animation: wr-spin-reverse 32s linear infinite;
+  will-change: transform;
+}
+.wr-float {
+  animation: wr-float var(--f-dur, 4.4s) ease-in-out var(--f-delay, 0s) infinite;
+  will-change: transform;
+}
+.wr-pulse-ring {
+  animation: wr-pulse-ring 2.6s cubic-bezier(0.2, 0.6, 0.35, 1) var(--p-delay, 0s) infinite;
+  will-change: transform, opacity;
+}
+.wr-particle {
+  animation: wr-particle var(--dur, 4.5s) ease-in-out var(--delay, 0s) infinite;
+  will-change: transform, opacity;
+}
+
+/* Basılı tutulduğunda veya sayfa gizliyken tüm Wrapped animasyonlarını durdur */
+.wr-paused * {
+  animation-play-state: paused !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .wr-slide-next,
+  .wr-slide-prev,
+  .wr-pop-up,
+  .wr-pop-scale,
+  .wr-row-in,
+  .wr-bar-up,
+  .wr-bar-right,
+  .wr-cell-pop,
+  .wr-card-reveal,
+  .wr-bg-a,
+  .wr-bg-b,
+  .wr-spin-slow,
+  .wr-spin-reverse,
+  .wr-float,
+  .wr-pulse-ring,
+  .wr-particle {
+    animation: none !important;
+  }
+}

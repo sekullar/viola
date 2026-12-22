@@ -1,0 +1,160 @@
+/*
+ * Viola Anasayfa — sakin hareket ve yüzey yardımcıları.
+ * Kural: yalnızca transform ve opacity animasyonlanır; sonsuz döngü yalnızca ekolayzerdedir.
+ */
+
+/* Dokunma geri bildirimi: scale(0.97) + spring (~180ms) */
+.home-press {
+  transition: transform 180ms var(--ease-spring), opacity 180ms var(--ease-out-strong);
+}
+.home-press:active {
+  transform: scale(0.97);
+  transition-duration: 70ms;
+}
+
+/* Sayfa ilk açılışta bölümlerin ardışık (40ms) tek seferlik girişi */
+@keyframes home-enter {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 8px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+.home-enter {
+  animation: home-enter 280ms var(--ease-out-strong) both;
+  animation-delay: calc(var(--s, 0) * 40ms);
+}
+/* Oturumdaki ilk mount'tan sonra sekmeye dönüşte ardışık giriş oynatılmaz */
+.home-no-enter .home-enter {
+  animation: none;
+}
+
+/* Kapak görselleri yüklendiğinde yumuşakça belirir; önbellekten hazırsa ilk render'da data-loaded olur */
+.home-art-fade {
+  opacity: 0;
+  transition: opacity 200ms var(--ease-out-strong);
+}
+.home-art-fade[data-loaded] {
+  opacity: 1;
+}
+
+/* Çalan şarkı ekolayzer rozeti: yalnız mount'ta küçükten yaylanarak belirir */
+@keyframes home-badge-in {
+  from {
+    opacity: 0;
+    transform: scale(0.6);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+.home-badge-in {
+  transform-origin: bottom right;
+  animation: home-badge-in 260ms var(--ease-spring) both;
+}
+
+/* Devam et ilerleme çubuğu: scaleX(0) -> satır içi scaleX(oran) */
+@keyframes home-progress-in {
+  from {
+    transform: scaleX(0);
+  }
+}
+.home-progress-in {
+  transform-origin: left center;
+  animation: home-progress-in 600ms var(--ease-out-strong) backwards;
+  animation-delay: calc(var(--s, 0) * 40ms + 150ms);
+}
+
+/* Devam et kartı oynatılınca kaybolma çıkışı (yükseklik animasyonu yok) */
+@keyframes home-resume-exit {
+  from {
+    opacity: 1;
+    transform: scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: scale(0.98);
+  }
+}
+.home-resume-exit {
+  animation: home-resume-exit 180ms var(--ease-out-strong) forwards;
+  pointer-events: none;
+}
+
+/* Wrapped haftalık özet ilk kez hazır olduğunda 2×2 kolaj hücrelerinin kademeli girişi */
+@keyframes home-collage-in {
+  from {
+    opacity: 0;
+    transform: scale(0.92);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+.home-collage-in {
+  animation: home-collage-in 480ms var(--ease-spring) both;
+  animation-delay: calc(var(--i, 0) * 70ms);
+}
+
+/* Çalan şarkı ekolayzer çubukları (yalnızca scaleY; tek sonsuz animasyon) */
+@keyframes home-eq-a {
+  0%, 100% { transform: scaleY(0.28); }
+  50%      { transform: scaleY(0.96); }
+}
+@keyframes home-eq-b {
+  0%, 100% { transform: scaleY(0.9); }
+  45%      { transform: scaleY(0.26); }
+}
+@keyframes home-eq-c {
+  0%, 100% { transform: scaleY(0.42); }
+  60%      { transform: scaleY(1); }
+}
+.home-eq-bar {
+  transform-origin: bottom center;
+  will-change: transform;
+}
+.home-eq-1 { animation: home-eq-a 740ms ease-in-out infinite; }
+.home-eq-2 { animation: home-eq-b 600ms ease-in-out infinite; }
+.home-eq-3 { animation: home-eq-c 820ms ease-in-out infinite; }
+.home-eq-paused { animation: none !important; }
+
+/* Uygulama arka plandayken ekolayzeri durdur */
+.home-paused .home-eq-1,
+.home-paused .home-eq-2,
+.home-paused .home-eq-3 {
+  animation-play-state: paused !important;
+}
+
+/* TrackArt üst katmanı: gerçek kapak yokken mor gradyan yerine altındaki nötr yüzey görünsün */
+.home-art-clear {
+  background: transparent !important;
+  background-image: none !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .home-enter,
+  .home-badge-in,
+  .home-progress-in,
+  .home-resume-exit,
+  .home-collage-in,
+  .home-eq-1,
+  .home-eq-2,
+  .home-eq-3 {
+    animation: none !important;
+  }
+  .home-art-fade {
+    opacity: 1 !important;
+    transition: none !important;
+  }
+  .home-press {
+    transition: none !important;
+  }
+  .home-press:active {
+    transform: none !important;
+  }
+}

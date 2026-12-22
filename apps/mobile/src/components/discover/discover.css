@@ -1,0 +1,80 @@
+/*
+ * Keşfet (arama & şarkı tanıma) animasyonları.
+ * Performans kuralı: yalnızca transform ve opacity kullanılır.
+ */
+
+@keyframes viola-eq-1 {
+  0%, 100% { transform: scaleY(0.28); }
+  50%      { transform: scaleY(0.95); }
+}
+@keyframes viola-eq-2 {
+  0%, 100% { transform: scaleY(0.88); }
+  45%      { transform: scaleY(0.32); }
+}
+@keyframes viola-eq-3 {
+  0%, 100% { transform: scaleY(0.45); }
+  60%      { transform: scaleY(1); }
+}
+
+.viola-eq-bar {
+  transform-origin: bottom center;
+  will-change: transform;
+}
+.viola-eq-bar-1 {
+  animation: viola-eq-1 780ms ease-in-out infinite;
+}
+.viola-eq-bar-2 {
+  animation: viola-eq-2 640ms ease-in-out infinite;
+}
+.viola-eq-bar-3 {
+  animation: viola-eq-3 860ms ease-in-out infinite;
+}
+.viola-eq-paused {
+  animation: none !important;
+}
+
+@keyframes viola-spin {
+  from { transform: rotate(0deg); }
+  to   { transform: rotate(360deg); }
+}
+.viola-spin {
+  animation: viola-spin 900ms linear infinite;
+  will-change: transform;
+}
+
+@keyframes viola-pulse-opacity {
+  0%, 100% { opacity: 0.45; }
+  50%      { opacity: 0.85; }
+}
+.viola-pulse-opacity {
+  animation: viola-pulse-opacity 1200ms ease-in-out infinite;
+  will-change: opacity;
+}
+
+@keyframes viola-mic-breathe {
+  0%, 100% { transform: scale(1); opacity: 0.25; }
+  50%      { transform: scale(1.08); opacity: 0.42; }
+}
+.viola-mic-breathe {
+  animation: viola-mic-breathe 2200ms ease-in-out infinite;
+  will-change: transform, opacity;
+}
+
+.viola-mic-ring {
+  transition: transform 90ms linear, opacity 90ms linear;
+  will-change: transform, opacity;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .viola-eq-bar-1,
+  .viola-eq-bar-2,
+  .viola-eq-bar-3,
+  .viola-spin,
+  .viola-pulse-opacity,
+  .viola-mic-breathe {
+    animation: none !important;
+  }
+  .viola-mic-ring {
+    transition: opacity 120ms linear !important;
+  }
+}
