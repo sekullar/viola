@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from "react";
-import { emptyState, extrasAdd, extrasRemove, fromWire, likeToggle as toggle, listAdd, listCreate as create, listDelete as drop, listRemove, listRename as rename, merge, migrateLegacy, prune, toWire, view, type SyncState } from "./sync/merge";
+import { emptyState, extrasAdd, extrasAddMany, extrasRemove, fromWire, likeToggle as toggle, listAdd, listCreate as create, listDelete as drop, listRemove, listRename as rename, merge, migrateLegacy, prune, toWire, view, type SyncState } from "./sync/merge";
 
 const LIKED_KEY = "viola.liked", LISTS_KEY = "viola.user.lists", EXTRAS_KEY = "viola.folder.extras";
 const STATE_KEY = "viola.sync.state", DEVICE_KEY = "viola.sync.deviceId";
@@ -11,7 +11,9 @@ function newId(): string { try { return crypto.randomUUID(); } catch { return `$
 let deviceId = read<string>(DEVICE_KEY, "");
 if (!deviceId) { deviceId = newId(); try { localStorage.setItem(DEVICE_KEY, deviceId); } catch { /* localStorage unavailable */ } }
 function loadState(): SyncState {
-  const saved = read<string | null>(STATE_KEY, null);
+  // Durum telefon/bilgisayar arasında da giden "wire" metni olarak saklanır; ham metin olarak okunmalı (JSON.parse edilirse nesne olur ve yüklenemez).
+  let saved: string | null = null;
+  try { saved = localStorage.getItem(STATE_KEY); } catch { saved = null; }
   const parsed = saved ? fromWire(saved) : null;
   if (parsed) return prune(parsed);
   const legacy = <T>(key: string, backup: string, fallback: T): T => {
@@ -93,6 +95,19 @@ export function renameList(from: string, to: string): string | null {
   commit(rename(state, lid, n), true);
   if (from in covers) { const { [from]: c, ...rest } = covers; setCovers({ ...rest, [n]: c }); }
   return n;
+}
+/**
+ * Bu cihazdaki klasör playlist'lerinin (indirilenler) içeriğini eşitleme verisine yazar; böylece öbür cihaz aynı şarkıları
+ * kendi kütüphanesinde bulduğu ölçüde o playlist'i gösterebilir. Yalnız eksik şarkılar eklenir (kararlı hâle gelince değişiklik yapmaz).
+ */
+export function publishFolderKeys(folders: Record<string, string[]>) {
+  let next = state, changed = false;
+  for (const [name, keys] of Object.entries(folders)) {
+    if (!keys.length) continue;
+    const after = extrasAddMany(next, name, keys);
+    if (after !== next) { next = after; changed = true; }
+  }
+  if (changed) commit(next, true);
 }
 export function addToList(name: string, t: { title: string; artist: string }) {
   const k = trackKey(t), lid = listIdForViewName(name);

@@ -3,7 +3,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import type { NowPlaying } from "@viola/ui";
 import { ViolaPlayer, type LocalTrack, type PlayerState, type RepeatMode } from "./native";
 import { ViolaDownloader } from "./downloader";
-import { LIKED_NAME, toggleLike, trackKey, useFolderExtras, useLikedKeys, useUserLists } from "./userData";
+import { LIKED_NAME, publishFolderKeys, toggleLike, trackKey, useFolderExtras, useLikedKeys, useUserLists } from "./userData";
 import { getRemote, remoteAsTrack } from "./remoteNow";
 import { flushHistory, recordListen } from "./history";
 
@@ -465,12 +465,28 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
 
     const resolve = (keys: string[]) => keys.map((k) => byKey.get(k)).filter((t): t is LocalTrack => !!t);
 
+    // Öbür cihazdan gelen klasör playlist'leri (bu cihazda klasörü yok): şarkılardan en az biri burada varsa gösterilir.
+    for (const [name, keys] of Object.entries(folderExtras)) {
+      if (m.has(name)) continue;
+      const tracks = resolve(keys);
+      if (tracks.length) folders.push({ name, kind: "folder", tracks, owned: [] });
+    }
+    folders.sort((a, b) => a.name.localeCompare(b.name, "tr"));
+
     const likedTracks = resolve(likedKeys);
     const out: DlPlaylist[] = [];
     if (likedTracks.length > 0) out.push({ name: LIKED_NAME, kind: "liked", tracks: likedTracks });
     for (const [name, keys] of Object.entries(userLists)) out.push({ name, kind: "user", tracks: resolve(keys) });
     return [...out, ...folders];
   }, [library, likedKeys, userLists, folderExtras]);
+
+  // Bu cihazdaki klasör playlist'leri eşitleme verisine yazılır (öbür cihazda playlist olarak görünsün diye).
+  useEffect(() => {
+    if (status !== "ready") return;
+    const own: Record<string, string[]> = {};
+    for (const p of playlists) if (p.kind === "folder" && p.owned?.length) own[p.name] = p.owned.map(trackKey);
+    publishFolderKeys(own);
+  }, [playlists, status]);
 
   // Kuyruk değişince kimlikleri yenile (oturum kaydı ve kuyruk ekranı için).
   const syncQueueIds = useCallback(

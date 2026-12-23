@@ -1,7 +1,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 // @ts-ignore Node 26 executes the explicit .ts specifier directly; desktop includes this shared test path in tsc.
-import { emptyState, extrasAdd, fromWire, likeToggle, listAdd, listCreate, listDelete, listRename, merge, migrateLegacy, prune, toWire, view } from "./merge.ts";
+import { emptyState, extrasAdd, extrasAddMany, fromWire, likeToggle, listAdd, listCreate, listDelete, listRename, merge, migrateLegacy, prune, toWire, view } from "./merge.ts";
 
 describe("sync merge", () => {
   it("birleşmeli, değişmeli ve idempotenttir", () => {
@@ -42,5 +42,13 @@ describe("sync merge", () => {
   it("geride kalan cihazın saati uzak clock değerini geçer", () => {
     const ahead = likeToggle(emptyState("ahead"), "x", 1000), behind = merge(emptyState("behind"), ahead), after = likeToggle(behind, "y", 5);
     assert.ok(after.liked.y.t > ahead.liked.x.t); assert.deepEqual(view(merge(ahead, after)).liked, ["y", "x"]);
+  });
+  it("klasör playlist içeriği yayımlanır: sıra korunur, ikinci kez eklenmez, öbür cihaza geçer", () => {
+    const phone = extrasAddMany(emptyState("phone"), "RapCaviar", ["a", "b", "c"], 100);
+    assert.deepEqual(view(phone).extras.RapCaviar, ["a", "b", "c"]);
+    assert.equal(extrasAddMany(phone, "RapCaviar", ["a", "b", "c"], 200), phone);
+    const pc = merge(emptyState("pc"), phone);
+    assert.deepEqual(view(pc).extras.RapCaviar, ["a", "b", "c"]);
+    assert.deepEqual(view(extrasAddMany(pc, "RapCaviar", ["c", "d"], 300)).extras.RapCaviar, ["a", "b", "c", "d"]);
   });
 });

@@ -50,6 +50,15 @@ function itemChange(s: SyncState, lid: string, key: string, remove: boolean, now
 export const listAdd = (s: SyncState, lid: string, key: string, now?: number) => itemChange(s, lid, key, false, now);
 export const listRemove = (s: SyncState, lid: string, key: string, now?: number) => itemChange(s, lid, key, true, now);
 function extrasChange(s: SyncState, folder: string, key: string, remove: boolean, now?: number): SyncState { const c = { ...s, extras: { ...s.extras, [folder]: { ...(s.extras[folder] ?? {}) } } }; c.extras[folder][key] = { ...tick(c, now), ...(remove ? { d: true as const } : {}) }; return c; }
+/** Bir klasör playlist'ine birden çok şarkıyı tek adımda ekler (yalnız eksik olanlar damgalanır, sıra korunur). */
+export function extrasAddMany(s: SyncState, folder: string, keys: string[], now?: number): SyncState {
+  const have = s.extras[folder] ?? {};
+  const missing = keys.filter((k) => !have[k] || have[k].d);
+  if (!missing.length) return s;
+  const c = { ...s, extras: { ...s.extras, [folder]: { ...have } } };
+  for (const k of missing) c.extras[folder][k] = { ...tick(c, now) };
+  return c;
+}
 export const extrasAdd = (s: SyncState, folder: string, key: string, now?: number) => extrasChange(s, folder, key, false, now);
 export const extrasRemove = (s: SyncState, folder: string, key: string, now?: number) => extrasChange(s, folder, key, true, now);
 export function prune(s: SyncState, now = Date.now()): SyncState {
