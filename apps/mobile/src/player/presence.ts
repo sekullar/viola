@@ -20,13 +20,17 @@ export type PeerPresence = {
   playedLocalKnown: boolean;
 } | null;
 
+export type PeerLink = { pcOnline: boolean; via: "lan" | "tailscale" | "offline"; metered: boolean; fileSend: boolean };
+
 type StoreSnapshot = {
   enabled: boolean;
   transport: "lan" | "phoneix" | "";
   raw: RawPeerPresence | null;
+  /** Phoneix köprüsünün bağlantı durumu; bilinmiyorsa null. */
+  link: PeerLink | null;
 };
 
-let snap: StoreSnapshot = { enabled: true, transport: "", raw: null };
+let snap: StoreSnapshot = { enabled: true, transport: "", raw: null, link: null };
 let initialized = false;
 let loaded = false;
 let inflightRefresh: Promise<void> | null = null;
@@ -34,7 +38,7 @@ const subs = new Set<() => void>();
 
 function update(patch: Partial<StoreSnapshot>) {
   const next: StoreSnapshot = { ...snap, ...patch };
-  if (next.enabled === snap.enabled && next.transport === snap.transport && next.raw === snap.raw) return;
+  if (next.enabled === snap.enabled && next.transport === snap.transport && next.raw === snap.raw && next.link === snap.link) return;
   snap = next;
   subs.forEach((f) => f());
 }
@@ -65,6 +69,27 @@ async function refreshPresence(): Promise<void> {
   return inflightRefresh;
 }
 
+const LINK_POLL_MS = 10_000;
+let inflightLink: Promise<void> | null = null;
+/** Bilgisayar bağlantısını Phoneix'ten sorar; kopmuşsa uzak durum silinir (şerit kaybolur). */
+async function refreshLink(): Promise<void> {
+  if (inflightLink) return inflightLink;
+  inflightLink = (async () => {
+    try {
+      const r = await ViolaSync.linkStatus();
+      const prev = snap.link;
+      const link: PeerLink = { pcOnline: !!r.pcOnline, via: r.via ?? "offline", metered: !!r.metered, fileSend: !!r.fileSend };
+      const same = prev && prev.pcOnline === link.pcOnline && prev.via === link.via && prev.metered === link.metered && prev.fileSend === link.fileSend;
+      update({ link: same ? prev : link, ...(link.pcOnline ? {} : { raw: null }) });
+    } catch {
+      /* eklenti yok */
+    } finally {
+      inflightLink = null;
+    }
+  })();
+  return inflightLink;
+}
+
 function ensureInit(): void {
   if (initialized || typeof window === "undefined") return;
   initialized = true;
@@ -73,7 +98,7 @@ function ensureInit(): void {
   void ViolaSync.addListener("peerPresence", (e) => {
     const p = e?.presence ?? null;
     if (p) {
-      update({ raw: p, transport: "phoneix" });
+      update({ raw: p, transport: "phoneix", link: snap.link && snap.link.pcOnline ? snap.link : { pcOnline: true, via: snap.link?.via === "tailscale" ? "tailscale" : "lan", metered: snap.link?.metered ?? false, fileSend: snap.link?.fileSend ?? false } });
     } else {
       update({ raw: null });
       void refreshPresence();
@@ -82,8 +107,15 @@ function ensureInit(): void {
   void ViolaSync.addListener("phoneixPaired", () => {
     void refreshPresence();
   }).catch(() => {});
+  void refreshLink();
+  setInterval(() => {
+    if (!document.hidden && snap.transport === "phoneix") void refreshLink();
+  }, LINK_POLL_MS);
   document.addEventListener("visibilitychange", () => {
-    if (!document.hidden) void refreshPresence();
+    if (!document.hidden) {
+      void refreshPresence();
+      void refreshLink();
+    }
   });
 }
 
@@ -110,6 +142,7 @@ export function usePeerPresence(): PeerPresence {
 
   return useMemo<PeerPresence>(() => {
     if (!s.enabled || transport !== "phoneix" || !s.raw) return null;
+    if (s.link && !s.link.pcOnline) return null;
     const p = s.raw;
     const idle = !!p.idle;
     const key = idle ? "" : (p.trackKey ?? "");
@@ -125,7 +158,7 @@ export function usePeerPresence(): PeerPresence {
       receivedAt: Number(p.receivedAt) || 0,
       playedLocalKnown: !idle && key.length > 0 && knownKeys.has(key.toLowerCase()),
     };
-  }, [s.enabled, transport, s.raw, knownKeys]);
+  }, [s.enabled, transport, s.raw, s.link, knownKeys]);
 }
 
 /** Karşı cihaza (bilgisayar) oynatma komutu yollar. Phoneix etkin değilse veya başarısızsa false. */
@@ -177,4 +210,10 @@ export function usePresenceEnabled(): [boolean, (v: boolean) => void] {
       });
   }, []);
   return [on, setOn];
+}
+
+/** Phoneix köprüsünün bağlantı bilgisi (bilgisayar çevrimiçi mi, yerel ağ mı, mobil veri mi); bilinmiyorsa null. */
+export function usePeerLink(): PeerLink | null {
+  ensureInit();
+  return useSyncExternalStore(subscribe, () => snap.link);
 }

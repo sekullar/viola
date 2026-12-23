@@ -511,6 +511,63 @@ public class ViolaSyncPlugin extends Plugin {
         call.resolve(o);
     }
 
+    /** Phoneix köprüsünün bağlantı durumu: bilgisayar çevrimiçi mi, hangi yoldan (lan/tailscale), mobil veri sayılıyor mu. */
+    @PluginMethod
+    public void linkStatus(PluginCall call) {
+        JSObject o = new JSObject();
+        Bundle r = PhoneixBridge.call(getContext(), "status", PhoneixBridge.extras(null, false));
+        o.put("installed", r != null && r.getBoolean("ok", false));
+        o.put("pcOnline", r != null && r.getBoolean("pcOnline", false));
+        o.put("via", r == null ? "offline" : r.getString("via", r.getBoolean("pcOnline", false) ? "lan" : "offline"));
+        o.put("metered", r != null && r.getBoolean("metered", false));
+        o.put("fileSend", r != null && r.getBoolean("filesend", false));
+        call.resolve(o);
+    }
+
+    /** Seçilen şarkıları (MediaStore adresleri) Phoneix köprüsü üzerinden bilgisayara göndermeyi başlatır. */
+    @PluginMethod
+    public void filesSend(PluginCall call) {
+        final ArrayList<String> uris = new ArrayList<>();
+        try {
+            JSONArray a = call.getData().optJSONArray("uris");
+            if (a != null) for (int i = 0; i < a.length(); i++) uris.add(a.getString(i));
+        } catch (Exception ignored) {
+        }
+        io.execute(() -> {
+            try {
+                JSONObject r = FileSender.start(getContext(), uris);
+                call.resolve(new JSObject(r.toString()));
+            } catch (Exception e) {
+                JSObject o = new JSObject();
+                o.put("ok", false);
+                o.put("error", "failed");
+                call.resolve(o);
+            }
+        });
+    }
+
+    @PluginMethod
+    public void filesStatus(PluginCall call) {
+        io.execute(() -> {
+            try {
+                call.resolve(new JSObject(FileSender.status(getContext()).toString()));
+            } catch (Exception e) {
+                JSObject o = new JSObject();
+                o.put("state", "none");
+                call.resolve(o);
+            }
+        });
+    }
+
+    @PluginMethod
+    public void filesCancel(PluginCall call) {
+        io.execute(() -> {
+            JSObject o = new JSObject();
+            o.put("ok", FileSender.cancel(getContext()));
+            call.resolve(o);
+        });
+    }
+
     /** "Cihazlar arası oynatma" ayarını SharedPreferences'a yazar (arka plan göndericisi de bunu okur). */
     @PluginMethod
     public void setPresenceEnabled(PluginCall call) {

@@ -146,3 +146,22 @@
     transform: scaleY(0.36);
   }
 }
+
+/* Bilgisayarda çalan şarkı için alttan açılan oynatıcı */
+@keyframes viola-peer-sheet-in {
+  from { transform: translateY(100%); }
+  to { transform: translateY(0); }
+}
+@keyframes viola-peer-sheet-out {
+  from { transform: translateY(0); }
+  to { transform: translateY(100%); }
+}
+@keyframes viola-peer-backdrop-in { from { opacity: 0; } to { opacity: 1; } }
+@keyframes viola-peer-backdrop-out { from { opacity: 1; } to { opacity: 0; } }
+.viola-peer-sheet-in { will-change: transform; animation: viola-peer-sheet-in 520ms var(--ease-spring) both; }
+.viola-peer-sheet-out { will-change: transform; animation: viola-peer-sheet-out 240ms var(--ease-out-strong) both; }
+.viola-peer-backdrop-in { animation: viola-peer-backdrop-in 260ms ease-out both; }
+.viola-peer-backdrop-out { animation: viola-peer-backdrop-out 240ms ease-out both; }
+@media (prefers-reduced-motion: reduce) {
+  .viola-peer-sheet-in, .viola-peer-sheet-out, .viola-peer-backdrop-in, .viola-peer-backdrop-out { animation-duration: 1ms; }
+}

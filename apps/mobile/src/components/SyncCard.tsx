@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Switch } from "@viola/ui";
 import { usePresenceEnabled } from "../player/presence";
+import { openSendToPc } from "../player/pcTransfer";
 import {
   previewPair,
   refreshSyncState,
@@ -130,6 +131,16 @@ export function SyncCard() {
               >
                 {sync.syncing ? "Eşitleniyor…" : "Şimdi eşitle"}
               </button>
+
+              {sync.transport === "phoneix" && (
+                <button
+                  type="button"
+                  onClick={() => openSendToPc()}
+                  className="viola-press min-h-11 rounded-viola-control bg-viola-bg px-4 text-sm font-semibold text-viola-text"
+                >
+                  Müzik gönder
+                </button>
+              )}
 
               {confirmUnpair ? (
                 <div className="flex items-center gap-2">

@@ -7,6 +7,7 @@ import {
   type PeerPresence,
 } from "../player/presence";
 import { useTrackMenu } from "./TrackMenu";
+import { PeerSheet } from "./PeerSheet";
 
 type ActivePeer = NonNullable<PeerPresence>;
 type TrackSnapshot = { id: string; title: string; artist: string };
@@ -58,6 +59,7 @@ export function PeerStrip() {
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [busyCmd, setBusyCmd] = useState<string | null>(null);
   const [handoffBusy, setHandoffBusy] = useState(false);
+  const [sheetOpen, setSheetOpen] = useState(false);
 
   const [leavingTrack, setLeavingTrack] = useState<TrackSnapshot | null>(null);
   const [trackAnimated, setTrackAnimated] = useState(false);
@@ -79,6 +81,10 @@ export function PeerStrip() {
 
   const activePeer: ActivePeer | null =
     peer && !peer.idle && dismissedAt === null ? peer : null;
+
+  useEffect(() => {
+    if (!activePeer) setSheetOpen(false);
+  }, [activePeer]);
 
   // Giriş / çıkış animasyon yaşam döngüsü (kapalıyken yer kaplamaz).
   useEffect(() => {
@@ -172,6 +178,7 @@ export function PeerStrip() {
       const res = await handoffFromPeer();
       if (res.ok) {
         setDismissedAt(Date.now());
+        setSheetOpen(false);
       } else if (res.error === "notfound") {
         toast("Bu şarkı burada yok");
       } else {
@@ -185,17 +192,23 @@ export function PeerStrip() {
   };
 
   return (
+    <>
     <div
       role="region"
       aria-label="Bilgisayarda çalıyor"
-      className={`relative mx-auto mb-2.5 flex h-[50px] w-[92vw] shrink-0 items-center gap-2.5 overflow-hidden rounded-viola-control border-[0.5px] border-white/[0.08] bg-[#151519] px-3 shadow-[0_8px_24px_rgba(0,0,0,0.45)] ${
+      className={`relative mx-auto mb-2.5 flex h-[50px] w-[92vw] shrink-0 items-center gap-2.5 overflow-hidden rounded-viola-control border-[0.5px] border-viola-primary/35 bg-[linear-gradient(120deg,rgba(158,0,179,0.30),rgba(158,0,179,0.10)_55%,rgba(158,0,179,0.18))] px-3 shadow-[0_6px_22px_rgba(158,0,179,0.22)] ${
         isExiting ? "viola-peer-out" : "viola-peer-in"
       }`}
     >
       <PeerEqBars playing={shown.playing} />
 
-      <div className="min-w-0 flex-1">
-        <p className="truncate text-[10.5px] font-medium leading-tight text-[#8c8a96]">
+      <button
+        type="button"
+        aria-label="Oynatıcıyı aç"
+        onClick={() => setSheetOpen(true)}
+        className="min-w-0 flex-1 text-left"
+      >
+        <p className="truncate text-[10.5px] font-medium leading-tight text-[#cf9bd8]">
           Bilgisayarda çalıyor
         </p>
         <div className="relative mt-0.5 h-[18px] overflow-hidden">
@@ -220,7 +233,7 @@ export function PeerStrip() {
             {artist && <span className="font-normal text-[#96949f]"> · {artist}</span>}
           </p>
         </div>
-      </div>
+      </button>
 
       <div className="flex shrink-0 items-center gap-0.5">
         <button
@@ -284,5 +297,14 @@ export function PeerStrip() {
         />
       </div>
     </div>
+    <PeerSheet
+      open={sheetOpen && !isExiting}
+      peer={activePeer}
+      onClose={() => setSheetOpen(false)}
+      onHandoff={() => void handleHandoff()}
+      handoffBusy={handoffBusy}
+      toast={toast}
+    />
+    </>
   );
 }

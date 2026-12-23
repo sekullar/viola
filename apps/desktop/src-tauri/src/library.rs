@@ -43,18 +43,53 @@ fn save_folders(app: &AppHandle, list: &[String]) {
     }
 }
 
-/// Etkin klasörler: kullanıcının eklediği; hiç yoksa işletim sisteminin Müzik klasörü.
+fn phoneix_save_dir_file(app: &AppHandle) -> PathBuf {
+    folders_file(app).with_file_name("phoneix_savedir.txt")
+}
+
+/// Telefondan Phoneix ile gelen müziklerin düştüğü klasör (`<Phoneix alma klasörü>/Viola`); henüz yoksa None.
+fn phoneix_received_dir(app: &AppHandle) -> Option<String> {
+    let base = fs::read_to_string(phoneix_save_dir_file(app)).ok()?;
+    let base = base.trim();
+    if base.is_empty() {
+        return None;
+    }
+    let dir = PathBuf::from(base).join("Viola");
+    dir.is_dir().then(|| dir.to_string_lossy().to_string())
+}
+
+/// Phoneix'in alma klasörünü (köprü durumundaki `saveDir`) önbelleğe alır; Phoneix kapalıysa eskisi kalır.
+fn refresh_phoneix_save_dir(app: &AppHandle) {
+    let Ok(client) = crate::phoneix_bridge::read_client() else {
+        return;
+    };
+    let Ok(status) = client.bridge_status() else {
+        return;
+    };
+    if let Some(dir) = status.get("saveDir").and_then(|v| v.as_str()) {
+        let _ = fs::write(phoneix_save_dir_file(app), dir);
+    }
+}
+
+/// Etkin klasörler: kullanıcının eklediği (hiç yoksa işletim sisteminin Müzik klasörü) ve telefondan gelenlerin klasörü.
 fn effective_folders(app: &AppHandle) -> (Vec<String>, bool) {
     let saved = saved_folders(app);
-    if !saved.is_empty() {
-        return (saved, false);
+    let (mut list, is_default) = if !saved.is_empty() {
+        (saved, false)
+    } else {
+        let def = app
+            .path()
+            .audio_dir()
+            .ok()
+            .map(|p| p.to_string_lossy().to_string());
+        (def.into_iter().collect::<Vec<_>>(), true)
+    };
+    if let Some(received) = phoneix_received_dir(app) {
+        if !list.iter().any(|f| PathBuf::from(f) == PathBuf::from(&received)) {
+            list.push(received);
+        }
     }
-    let def = app
-        .path()
-        .audio_dir()
-        .ok()
-        .map(|p| p.to_string_lossy().to_string());
-    (def.into_iter().collect(), true)
+    (list, is_default)
 }
 
 fn allow(app: &AppHandle, dir: &str) {
@@ -224,6 +259,8 @@ fn read_track(root: &Path, file: &Path) -> Option<TrackDto> {
 
 #[tauri::command]
 pub async fn scan_music(app: AppHandle) -> Vec<TrackDto> {
+    let a = app.clone();
+    let _ = tauri::async_runtime::spawn_blocking(move || refresh_phoneix_save_dir(&a)).await;
     let (folders, _) = effective_folders(&app);
     for f in &folders {
         allow(&app, f);

@@ -30,11 +30,29 @@ interface ViolaSyncPlugin {
   unpair(): Promise<void>;
   sync(opts: { snapshot: string }): Promise<{ ok: boolean; snapshot?: string; changed?: boolean; error?: string }>;
   takePairUri(): Promise<{ uri: string }>;
+  linkStatus(): Promise<{ installed: boolean; pcOnline: boolean; via: "lan" | "tailscale" | "offline"; metered: boolean; fileSend: boolean }>;
+  filesSend(opts: { uris: string[] }): Promise<{ ok: boolean; batch?: string; error?: string }>;
+  filesStatus(): Promise<FileTransferStatus>;
+  filesCancel(): Promise<{ ok: boolean }>;
   presenceGet(): Promise<{ enabled: boolean; transport?: "lan" | "phoneix" | ""; presence: RawPeerPresence | null }>;
   setPresenceEnabled(opts: { enabled: boolean }): Promise<{ enabled: boolean }>;
   peerCommand(opts: { action: PeerAction; value?: number }): Promise<{ ok: boolean; error?: string }>;
   handoffFromPeer(opts?: { trackKey?: string; positionMs?: number; play?: boolean }): Promise<{ ok: boolean; error?: string }>;
 }
+/** Bilgisayara müzik aktarımının durumu (Phoneix yürütür). none: etkin aktarım yok. */
+export type FileTransferStatus = {
+  state: "none" | "running" | "waiting" | "done" | "error" | "cancelled";
+  /** waiting iken: "lan" (Wi-Fi bekleniyor) ya da "pc" (bilgisayar yok). */
+  reason?: string;
+  total?: number;
+  done?: number;
+  skipped?: number;
+  failed?: number;
+  bytesTotal?: number;
+  bytesSent?: number;
+  current?: string;
+  lastError?: string;
+};
 export const ViolaSync = registerPlugin<ViolaSyncPlugin>("ViolaSync");
 
 export type SyncState = {

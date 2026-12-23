@@ -236,6 +236,22 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     };
   }, [rescan]);
 
+  // Uygulama öne gelince (en çok dakikada bir) kütüphane yenilenir: bilgisayara Phoneix ile gelen şarkılar kendiliğinden görünür.
+  useEffect(() => {
+    let last = Date.now();
+    const onFront = () => {
+      if (document.hidden || Date.now() - last < 60_000) return;
+      last = Date.now();
+      rescan();
+    };
+    window.addEventListener("focus", onFront);
+    document.addEventListener("visibilitychange", onFront);
+    return () => {
+      window.removeEventListener("focus", onFront);
+      document.removeEventListener("visibilitychange", onFront);
+    };
+  }, [rescan]);
+
   const byId = useMemo(() => new Map(library.map((t) => [t.id, t])), [library]);
 
   // Oturumu geri yükle: uygulama sıfırdan açıldı ve servis boşsa son kuyruk, şarkı ve konum çalmadan hazırlanır.

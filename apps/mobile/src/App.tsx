@@ -4,6 +4,7 @@ import { DownloadIcon, HomeIcon, ListIcon, MiniPlayer, PlayerSheet, PlusIcon, Ta
 import { QueueSheet } from "./components/QueueSheet";
 import { GlobalPairDialog } from "./components/PairDialog";
 import { PeerStrip } from "./components/PeerStrip";
+import { SendToPcSheet } from "./components/SendToPcSheet";
 import { BackFace } from "./components/LyricsPanel";
 import { AodScreen } from "./components/AodScreen";
 import { TrackMenuProvider, useTrackMenu } from "./components/TrackMenu";
@@ -202,6 +203,7 @@ function Shell() {
       {aodOpen && now !== null && <AodScreen onClose={() => setAodOpen(false)} />}
       <QueueSheet open={queueOpen && sheetOpen} onClose={() => setQueueOpen(false)} />
       <GlobalPairDialog />
+      <SendToPcSheet />
     </div>
   );
 }

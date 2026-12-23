@@ -2,6 +2,8 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import { ArrowDownIcon, CheckIcon, HeartIcon, HeartOutlineIcon, ListIcon, PlusSmallIcon, QueueIcon, TrashIcon } from "@viola/ui";
 import type { LocalTrack } from "../player/native";
 import { usePlayer } from "../player/PlayerProvider";
+import { openSendToPc } from "../player/pcTransfer";
+import { useSyncState } from "../player/syncClient";
 import { addToList, createList, removeFromList, trackKey, useUserLists } from "../player/userData";
 import { TrackArt } from "./TrackArt";
 
@@ -78,6 +80,7 @@ function Panel({ track, opts, view, setView, onClose, toast }: PanelProps) {
   const { addToQueue, isLiked, toggleLike, deleteTracks, playlists } = usePlayer();
   const folders = playlists.filter((pl) => pl.kind === "folder"); // indirilen (Spotify) playlist'leri
   const lists = useUserLists();
+  const viaPhoneix = useSyncState().transport === "phoneix";
   const liked = isLiked(track);
   const [newName, setNewName] = useState("");
 
@@ -145,6 +148,11 @@ function Panel({ track, opts, view, setView, onClose, toast }: PanelProps) {
             <button className={row} onClick={() => setView("lists")}>
               <ListIcon className={icon} /> Playlist'e ekle
             </button>
+            {viaPhoneix && (
+              <button className={row} onClick={() => { onClose(); openSendToPc([track]); }}>
+                <ArrowDownIcon className={`${icon} -rotate-90`} /> Bilgisayara gönder
+              </button>
+            )}
             {opts.fromList && (
               <button
                 className={row}
