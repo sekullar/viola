@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
-import { HeartIcon, HeartOutlineIcon, HomeIcon, ListIcon, PlusSmallIcon, SearchIcon } from "@viola/ui";
+import { DownloadIcon, HeartIcon, HeartOutlineIcon, HomeIcon, ListIcon, PlusSmallIcon, SearchIcon } from "@viola/ui";
 import { usePlayer } from "../../../mobile/src/player/PlayerProvider";
 import { LIKED_NAME, createList } from "../../../mobile/src/player/userData";
 import { useTrackMenu } from "../../../mobile/src/components/TrackMenu";
@@ -17,6 +17,7 @@ const PRIMARY_NAV: NavItem[] = [
   { path: "/home", label: "Ana Sayfa", icon: HomeIcon },
   { path: "/search", label: "Ara", icon: SearchIcon },
   { path: "/local", label: "Yerel", icon: FolderMusicIcon },
+  { path: "/download", label: "İndir", icon: DownloadIcon },
   { path: "/playlists", label: "Listeler", icon: ListIcon },
   { path: "/liked", label: "Beğenilenler", icon: HeartOutlineIcon, activeIcon: HeartIcon },
 ];

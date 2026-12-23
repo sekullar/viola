@@ -1,3 +1,4 @@
+mod downloader;
 mod library;
 mod phoneix_bridge;
 mod sync;
@@ -29,8 +30,10 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .manage(CloseToTray(AtomicBool::new(true)))
         .manage(sync::SyncService::new())
+        .manage(downloader::DownloadService::new())
         .setup(|app| {
             library::allow_saved_folders(app.handle());
+            downloader::allow_dirs(app.handle());
             app.state::<sync::SyncService>()
                 .initialize(app.handle().clone());
 
@@ -98,6 +101,12 @@ pub fn run() {
             sync::phoneix_request,
             sync::sync_set_auto_phoneix,
             sync::phoneix_status,
+            downloader::dl_tools_status,
+            downloader::dl_tools_install,
+            downloader::dl_resolve,
+            downloader::dl_start,
+            downloader::dl_cancel,
+            downloader::dl_save_cover,
         ])
         .run(tauri::generate_context!())
         .expect("Viola başlatılamadı");

@@ -163,10 +163,17 @@ textarea,
   background: var(--color-viola-text);
 }
 
+.viola-dl-bar {
+  transition: transform 140ms linear;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .viola-stage-in,
   .viola-drawer-in,
   .viola-eq-bar {
     animation: none !important;
+  }
+  .viola-dl-bar {
+    transition: none !important;
   }
 }

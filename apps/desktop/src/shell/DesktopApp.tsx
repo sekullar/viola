@@ -13,6 +13,7 @@ import { WINDOW_BAR_HEIGHT, WindowTitleBar, isWindowsTauri } from "./WindowTitle
 import { DesktopHome } from "./views/DesktopHome";
 import { DesktopSearch } from "./views/DesktopSearch";
 import { DesktopLocal } from "./views/DesktopLocal";
+import { DesktopDownload } from "./views/DesktopDownload";
 import { DesktopPlaylists } from "./views/DesktopPlaylists";
 import { DesktopPlaylist } from "./views/DesktopPlaylist";
 import { DesktopSettings } from "./views/DesktopSettings";
@@ -128,6 +129,7 @@ function DesktopShell() {
                 <Route path="/home" element={<DesktopHome />} />
                 <Route path="/search" element={<DesktopSearch focusNonce={searchFocusNonce} />} />
                 <Route path="/local" element={<DesktopLocal />} />
+                <Route path="/download" element={<DesktopDownload />} />
                 <Route path="/playlists" element={<DesktopPlaylists />} />
                 <Route path="/liked" element={<DesktopPlaylist forceLiked />} />
                 <Route path="/playlist/:name" element={<DesktopPlaylist />} />

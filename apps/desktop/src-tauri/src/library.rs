@@ -71,7 +71,21 @@ fn refresh_phoneix_save_dir(app: &AppHandle) {
     }
 }
 
-/// Etkin klasörler: kullanıcının eklediği (hiç yoksa işletim sisteminin Müzik klasörü) ve telefondan gelenlerin klasörü.
+/// İndirilen müziklerin klasörü (`<Müzik klasörü>/Viola/İndirilenler`).
+pub fn downloads_root(app: &AppHandle) -> Option<PathBuf> {
+    app.path()
+        .audio_dir()
+        .ok()
+        .map(|p| p.join("Viola").join("İndirilenler"))
+}
+
+fn viola_downloads_dir(app: &AppHandle) -> Option<String> {
+    let dir = downloads_root(app)?;
+    dir.is_dir().then(|| dir.to_string_lossy().to_string())
+}
+
+/// Etkin klasörler: kullanıcının eklediği (hiç yoksa işletim sisteminin Müzik klasörü),
+/// telefondan gelenlerin klasörü ve Viola indirme klasörü (varsa).
 fn effective_folders(app: &AppHandle) -> (Vec<String>, bool) {
     let saved = saved_folders(app);
     let (mut list, is_default) = if !saved.is_empty() {
@@ -89,10 +103,18 @@ fn effective_folders(app: &AppHandle) -> (Vec<String>, bool) {
             list.push(received);
         }
     }
+    if let Some(downloads) = viola_downloads_dir(app) {
+        if !list
+            .iter()
+            .any(|f| PathBuf::from(f) == PathBuf::from(&downloads))
+        {
+            list.push(downloads);
+        }
+    }
     (list, is_default)
 }
 
-fn allow(app: &AppHandle, dir: &str) {
+pub fn allow(app: &AppHandle, dir: &str) {
     let _ = app.asset_protocol_scope().allow_directory(dir, true);
 }
 
