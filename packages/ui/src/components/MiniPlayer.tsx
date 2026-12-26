@@ -1,8 +1,19 @@
-import { useRef } from "react";
+import { useRef, type ReactNode } from "react";
 import { HeartIcon, HeartOutlineIcon, PauseIcon, PlayIcon } from "./icons";
+import { Swap } from "./Swap";
 
 export type NowPlaying = { title: string; artist: string; progress: number; playing: boolean };
-type Props = { track: NowPlaying; cover?: string | null; liked?: boolean; onLike?: () => void; onOpen: () => void; onToggle: () => void };
+type Props = {
+  track: NowPlaying;
+  cover?: string | null;
+  liked?: boolean;
+  /** Verilmezse kalp düğmesi gösterilmez (karşı cihazda çalan şarkı yok). */
+  onLike?: () => void;
+  onOpen: () => void;
+  onToggle: () => void;
+  /** Başlığın altındaki cihaz rozeti (iki çıkış varken). */
+  device?: ReactNode;
+};
 
 const TAP_SLOP = 24; // px: bu kadar kayan dokunuş hâlâ "dokunma" sayılır
 const SWIPE_UP = 16; // px: yukarı kaydırma da oynatıcıyı açar
@@ -12,7 +23,7 @@ const SWIPE_UP = 16; // px: yukarı kaydırma da oynatıcıyı açar
  * aşağı çekip kapattıktan hemen sonraki hızlı dokunuşta) click üretmiyordu, ilk dokunuş boşa gidiyordu.
  * click yine dinlenir (klavye/TalkBack yalnızca click gönderir); ikisi birden gelse de açmak zararsızdır.
  */
-export function MiniPlayer({ track, cover, liked = false, onLike, onOpen, onToggle }: Props) {
+export function MiniPlayer({ track, cover, liked = false, onLike, onOpen, onToggle, device }: Props) {
   const start = useRef<{ x: number; y: number } | null>(null);
 
   return (
@@ -48,17 +59,24 @@ export function MiniPlayer({ track, cover, liked = false, onLike, onOpen, onTogg
       </div>
       <div className="flex min-w-0 items-center gap-3">
         <div className="h-9 w-9 shrink-0 overflow-hidden rounded-lg bg-viola-art-1">
-          {cover && <img src={cover} alt="" draggable={false} className="h-full w-full object-cover" />}
+          <Swap id={cover ?? ""} kind="cover" className="h-full w-full">
+            {cover && <img src={cover} alt="" draggable={false} className="h-full w-full object-cover" />}
+          </Swap>
         </div>
-        <p className="max-w-[140px] truncate text-sm font-semibold">{track.title}</p>
+        <div className="min-w-0">
+          <Swap id={`${track.title}|${track.artist}`}>
+            <p className="max-w-[46vw] truncate text-sm font-semibold leading-[18px]">{track.title}</p>
+          </Swap>
+          {device && <div className="mt-0.5">{device}</div>}
+        </div>
       </div>
       <div className="flex items-center gap-3">
-        <button
+        {onLike && <button
           aria-label={liked ? "Beğenmekten vazgeç" : "Beğen"}
           aria-pressed={liked}
           onClick={(e) => {
             e.stopPropagation();
-            onLike?.();
+            onLike();
           }}
           className="p-1"
         >
@@ -67,7 +85,7 @@ export function MiniPlayer({ track, cover, liked = false, onLike, onOpen, onTogg
           ) : (
             <HeartOutlineIcon width={22} height={22} className="text-viola-muted" />
           )}
-        </button>
+        </button>}
         <button
           aria-label={track.playing ? "Duraklat" : "Oynat"}
           onClick={(e) => {

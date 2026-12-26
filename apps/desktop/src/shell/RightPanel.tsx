@@ -35,7 +35,7 @@ function reorderArray<T>(list: T[], from: number, to: number): T[] {
 }
 
 function QueueTab() {
-  const { getQueue, skipTo, moveInQueue, removeFromQueue, current, mediaId, playing } = usePlayer();
+  const { getQueue, skipTo, moveInQueue, removeFromQueue, current, mediaId, playing, onPeer } = usePlayer();
   const [items, setItems] = useState<{ tracks: LocalTrack[]; index: number } | null>(null);
   const [drag, setDrag] = useState<DragState | null>(null);
   const dragRef = useRef<DragSession | null>(null);
@@ -115,7 +115,7 @@ function QueueTab() {
 
       <section className="flex flex-1 flex-col">
         <div className="mb-1.5 flex items-center justify-between px-2">
-          <h3 className="text-[11.5px] font-semibold text-[#72717b]">Sıradakiler</h3>
+          <h3 className="text-[11.5px] font-semibold text-[#72717b]">{onPeer ? "Telefonda sıradakiler" : "Sıradakiler"}</h3>
           {upcoming.length > 0 && (
             <span className="viola-tabular text-[11px] text-[#6a6973]">{upcoming.length}</span>
           )}
@@ -142,7 +142,7 @@ function QueueTab() {
               }
 
               const handleKeyDown = (e: React.KeyboardEvent<HTMLLIElement>) => {
-                if (!e.altKey || (e.key !== "ArrowUp" && e.key !== "ArrowDown")) return;
+                if (onPeer || !e.altKey || (e.key !== "ArrowUp" && e.key !== "ArrowDown")) return;
                 const delta = e.key === "ArrowUp" ? -1 : 1;
                 const target = originalIndex + delta;
                 if (target <= items.index || target >= items.tracks.length) return;
@@ -188,7 +188,8 @@ function QueueTab() {
                     </div>
                   </button>
 
-                  <div className="flex shrink-0 items-center">
+                  {/* Telefonun kuyruğu buradan yalnız atlanarak gezilir; düzenleme telefonda yapılır. */}
+                  {!onPeer && <div className="flex shrink-0 items-center">
                     <div
                       data-queue-handle
                       role="button"
@@ -256,7 +257,7 @@ function QueueTab() {
                     >
                       <CloseIcon width={14} height={14} />
                     </button>
-                  </div>
+                  </div>}
                 </li>
               );
             })}

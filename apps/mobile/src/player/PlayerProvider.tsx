@@ -4,8 +4,32 @@ import type { NowPlaying } from "@viola/ui";
 import { ViolaPlayer, type LocalTrack, type PlayerState, type RepeatMode } from "./native";
 import { ViolaDownloader } from "./downloader";
 import { LIKED_NAME, publishFolderKeys, toggleLike, trackKey, useFolderExtras, useLikedKeys, useUserLists } from "./userData";
+import { ephemeralTrack, persistentIds, rememberEphemeral } from "./ephemeral";
 import { getRemote, remoteAsTrack } from "./remoteNow";
 import { flushHistory, recordListen } from "./history";
+import { buildPeerQueue, keyOf, peerErrorText, peerPosition, type OutputId } from "./remote/logic";
+import {
+  addToPeerQueue,
+  ensurePeerLibrary,
+  getRemoteState,
+  holdOutput,
+  notice,
+  onLocalQueueChanged,
+  patchPeer,
+  peerNext,
+  peerPlayable,
+  peerPrevious,
+  peerRequest,
+  peerSeek,
+  peerSkipTo,
+  peerToggle,
+  peerTrackRequest,
+  selectOutput,
+  setLocalPlaying,
+  setTransferring,
+  settleOutput,
+} from "./remote/store";
+import { peerAsTrack, usePeerPlayback } from "./remote/usePeerPlayback";
 
 /** Playlist türü: indirilen klasör, kullanıcının kendi listesi ya da Beğenilenler. */
 export type PlaylistKind = "folder" | "user" | "liked";
@@ -69,6 +93,15 @@ type PlayerContextValue = {
   deleteTracks: (tracks: LocalTrack[]) => Promise<number>;
   isLiked: (track: { title: string; artist: string }) => boolean;
   toggleLike: (track: { title: string; artist: string }) => void;
+  /**
+   * Etkin çıkış karşı cihaz: çalan şarkı, konum, kumanda ve kuyruk oraya aittir. Karıştırma, tekrar, hız, uyku ve kuyruk
+   * düzenleme yalnız bu cihazda çalışır.
+   */
+  onPeer: boolean;
+  /** Çalmayı öbür cihaza devreder ("local": buraya al, "peer": oraya aktar). */
+  transfer: (to: OutputId) => Promise<void>;
+  /** Çıkıştan bağımsız olarak karşı cihazda çalar ve çıkışı oraya alır. */
+  playOnPeer: (tracks: { title: string; artist: string }[], index: number) => Promise<void>;
 };
 
 const PlayerContext = createContext<PlayerContextValue | null>(null);
@@ -209,10 +242,14 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     ViolaPlayer.setFade({ seconds: loadFade() }).catch(() => {});
     ViolaPlayer.setNormalize({ enabled: loadNormalize() }).catch(() => {});
     // Kayıt sözü bitmeden temizlik gelirse (StrictMode) dinleyici yine de kaldırılsın diye sözün kendisi tutulur.
-    const sub = ViolaPlayer.addListener("state", setState);
+    const accept = (s: PlayerState) => {
+      if (s.pc) rememberEphemeral([s.pc]);
+      setState(s);
+    };
+    const sub = ViolaPlayer.addListener("state", accept);
     // Servis arka planda çalıyorsa (uygulama yeniden açıldı) durumu geri al.
     ViolaPlayer.getState()
-      .then(setState)
+      .then(accept)
       .catch(() => {})
       .finally(() => setStateLoaded(true));
     return () => {
@@ -253,6 +290,12 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
   }, [rescan]);
 
   const byId = useMemo(() => new Map(library.map((t) => [t.id, t])), [library]);
+  // Anahtar (sanatçı+başlık) → şarkı; aynı şarkı birden çok kopyaysa ilki.
+  const byKey = useMemo(() => {
+    const m = new Map<string, LocalTrack>();
+    for (const t of library) if (!m.has(trackKey(t))) m.set(trackKey(t), t);
+    return m;
+  }, [library]);
 
   // Oturumu geri yükle: uygulama sıfırdan açıldı ve servis boşsa son kuyruk, şarkı ve konum çalmadan hazırlanır.
   const restored = useRef(false);
@@ -270,9 +313,10 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     if (!saved) return;
     const tracks = saved.ids.map((id) => byId.get(id)).filter((t): t is LocalTrack => !!t);
     if (tracks.length === 0) return;
-    const index = Math.max(0, tracks.findIndex((t) => t.id === saved.currentId));
+    const at = tracks.findIndex((t) => t.id === saved.currentId);
+    const index = Math.max(0, at);
     queueIds.current = tracks.map((t) => t.id);
-    ViolaPlayer.setQueue({ tracks, index, play: false, positionMs: saved.positionMs })
+    ViolaPlayer.setQueue({ tracks, index, play: false, positionMs: at >= 0 ? saved.positionMs : 0 })
       .then(() => Promise.all([
         ViolaPlayer.setShuffle({ enabled: saved.shuffle }),
         ViolaPlayer.setRepeat({ mode: saved.repeat }),
@@ -291,9 +335,10 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
   const sleepAt = state?.sleepAt ?? 0;
   const saveSession = useCallback(() => {
     const st = stateRef.current;
-    if (!st || !st.hasQueue || !st.mediaId || queueIds.current.length === 0) return;
+    const ids = persistentIds(queueIds.current); // bilgisayardan akan şarkılar oturuma yazılmaz
+    if (!st || !st.hasQueue || !st.mediaId || ids.length === 0) return;
     const s: Session = {
-      ids: queueIds.current,
+      ids,
       currentId: st.mediaId,
       positionMs: st.positionMs,
       shuffle: st.shuffle,
@@ -316,7 +361,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
   // Uygulama yeniden açıldığında kuyruk bilinmez; mediaId ile kütüphaneden bulunur.
   // Kütüphanede yoksa akıştan çalan bir arama sonucudur (başlık/kapak remoteNow'dan).
   const current = useMemo(
-    () => (hasQueue ? byId.get(mediaId) ?? (mediaId ? remoteAsTrack(mediaId) : null) : null),
+    () => (hasQueue ? byId.get(mediaId) ?? ephemeralTrack(mediaId) ?? (mediaId ? remoteAsTrack(mediaId) : null) : null),
     [hasQueue, mediaId, byId],
   );
   const currentRef = useRef<LocalTrack | null>(null);
@@ -391,9 +436,16 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     };
   }, []);
 
+  // Tek oynatıcı: etkin çıkış karşı cihazsa ekranda (ve kumandada) oradaki şarkı durur; yerel çalma, geçmiş ve oturum etkilenmez.
+  useEffect(() => setLocalPlaying(hasQueue && playing), [hasQueue, playing]);
+  const peer = usePeerPlayback(byKey);
+  const onPeer = peer !== null;
+  const shown = peer ? peer.track : current;
+  const shownPlaying = peer ? !!peer.snapshot?.playing : playing;
+
   const now = useMemo<NowInfo | null>(
-    () => (current ? { title: current.title, artist: current.artist, playing } : null),
-    [current, playing],
+    () => (shown ? { title: shown.title, artist: shown.artist, playing: shownPlaying } : null),
+    [shown, shownPlaying],
   );
 
   // Çalan şarkının kapağı: şarkı değişince bir kez çekilir; son birkaç şarkınınki önbellekte kalır
@@ -414,25 +466,25 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     };
   }, [art.cover, art.color]);
   useEffect(() => {
-    if (!current) {
+    if (!shown) {
       setArt({});
       return;
     }
     // Akış şarkısının yerel dosyası yok: kapak adresi arama sonucundan gelir.
-    if (!current.uri) {
-      setArt({ cover: getRemote(current.id)?.cover });
+    if (!shown.uri) {
+      setArt({ cover: getRemote(shown.id)?.cover });
       return;
     }
-    const hit = coverCache.current.get(current.id);
+    const hit = coverCache.current.get(shown.id);
     if (hit) {
       setArt(hit);
       return;
     }
     let live = true;
-    ViolaPlayer.getCover({ uri: current.uri })
+    ViolaPlayer.getCover({ uri: shown.uri })
       .then((r) => {
         const cache = coverCache.current;
-        cache.set(current.id, r);
+        cache.set(shown.id, r);
         if (cache.size > 12) cache.delete(cache.keys().next().value!);
         if (live) setArt(r);
       })
@@ -440,7 +492,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     return () => {
       live = false;
     };
-  }, [current]);
+  }, [shown]);
 
   const playlists = useMemo<DlPlaylist[]>(() => {
     const m = new Map<string, LocalTrack[]>();
@@ -449,9 +501,6 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       if (!rest) continue;
       m.set(rest, [...(m.get(rest) ?? []), t]);
     }
-    // Anahtar (sanatçı+başlık) → şarkı; aynı şarkı birden çok kopyaysa ilki.
-    const byKey = new Map<string, LocalTrack>();
-    for (const t of library) if (!byKey.has(trackKey(t))) byKey.set(trackKey(t), t);
     // Klasör playlist'lerine sonradan eklenenler (klasörü olmayan ad da olabilir: yok sayılır).
     const folders = [...m.entries()]
       .map(([name, tracks]): DlPlaylist => {
@@ -478,7 +527,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     if (likedTracks.length > 0) out.push({ name: LIKED_NAME, kind: "liked", tracks: likedTracks });
     for (const [name, keys] of Object.entries(userLists)) out.push({ name, kind: "user", tracks: resolve(keys) });
     return [...out, ...folders];
-  }, [library, likedKeys, userLists, folderExtras]);
+  }, [library, byKey, likedKeys, userLists, folderExtras]);
 
   // Bu cihazdaki klasör playlist'leri eşitleme verisine yazılır (öbür cihazda playlist olarak görünsün diye).
   useEffect(() => {
@@ -500,24 +549,147 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     [saveSession],
   );
 
-  const durationMs = state?.durationMs || current?.durationMs || 0;
+  // Kuyruk uygulama dışından değiştiyse (karşı cihaz komutu, dış kontrol) kimlikler yeniden okunur; yoksa oturum eski listeyle saklanır.
+  useEffect(() => {
+    if (hasQueue && mediaId && queueIds.current.length > 0 && !queueIds.current.includes(mediaId)) void syncQueueIds();
+  }, [hasQueue, mediaId, syncQueueIds]);
 
+  const [queueVersion, setQueueVersion] = useState(0);
+  useEffect(
+    () =>
+      onLocalQueueChanged(() => {
+        void syncQueueIds();
+        setQueueVersion((v) => v + 1); // getQueue yenilenir, açık kuyruk ekranı yeniden okur
+      }),
+    [syncQueueIds],
+  );
+
+  const durationMs = (peer ? peer.snapshot?.durationMs : state?.durationMs) || shown?.durationMs || 0;
+
+  const startLocal = useCallback((tracks: LocalTrack[], index: number, positionMs = 0) => {
+    queueIds.current = tracks.map((t) => t.id);
+    return ViolaPlayer.setQueue({ tracks, index, play: true, positionMs });
+  }, []);
+
+  /**
+   * Çalmayı başlatan istek: önce burası susar, sonra istek gider; başarısızsa çıkış ve yerel çalma geri alınır.
+   * Böylece iki cihaz aynı anda duyulmaz.
+   */
+  const startOnPeer = useCallback(async (payload: Record<string, unknown>, preview: Parameters<typeof patchPeer>[0]) => {
+    const wasPlaying = !!stateRef.current?.playing;
+    if (wasPlaying) await ViolaPlayer.pause().catch(() => {});
+    const undoOutput = holdOutput("peer");
+    const undoPreview = patchPeer(preview);
+    setTransferring(true);
+    const r = await peerTrackRequest(payload);
+    setTransferring(false);
+    if (r.ok) return settleOutput();
+    undoPreview();
+    undoOutput();
+    if (r.error === "notfound") void ensurePeerLibrary(true);
+    if (wasPlaying) await ViolaPlayer.play().catch(() => {});
+  }, []);
+
+  const playOnPeer = useCallback(
+    async (tracks: { title: string; artist: string }[], index: number) => {
+      const { kind } = getRemoteState();
+      if (!kind || !tracks[index]) return;
+      const keys = tracks.map(keyOf);
+      const pick = buildPeerQueue(keys, index, peerPlayable());
+      if (!pick) {
+        notice(peerErrorText("notfound", kind));
+        void ensurePeerLibrary(); // liste eskimiş olabilir
+        return;
+      }
+      const track = tracks[keys.indexOf(pick.key)];
+      // Tek şarkı verildiyse kuyruk yollanmaz: karşı cihaz kendi kütüphanesinden sürdürür.
+      await startOnPeer(
+        { type: "cmd", action: "playTrack", key: pick.key, ...(tracks.length > 1 ? { queue: pick.queue } : {}) },
+        { idle: false, playing: true, title: track.title, artist: track.artist, trackKey: pick.key, positionMs: 0, durationMs: 0, queue: [] },
+      );
+    },
+    [startOnPeer],
+  );
+
+  const transferToPeer = useCallback(async () => {
+    const st = stateRef.current;
+    const cur = currentRef.current;
+    const { kind } = getRemoteState();
+    const playable = peerPlayable();
+    if (!cur || !st) return selectOutput("peer");
+    const key = trackKey(cur);
+    if (kind && playable && !playable(key)) {
+      notice(peerErrorText("notfound", kind));
+      void ensurePeerLibrary();
+      return;
+    }
+    const q = await ViolaPlayer.getQueue().catch(() => ({ ids: [] as string[], index: 0 }));
+    const keys = q.ids.map((id) => byId.get(id) ?? ephemeralTrack(id)).flatMap((t) => (t ? [trackKey(t)] : []));
+    const queue = buildPeerQueue(keys, keys.indexOf(key), playable)?.queue ?? [];
+    const positionMs = stateRef.current?.positionMs ?? st.positionMs;
+    await startOnPeer(
+      { type: "handoff", trackKey: key, positionMs, play: true, queue },
+      { idle: false, playing: true, title: cur.title, artist: cur.artist, trackKey: key, positionMs, durationMs: st.durationMs || cur.durationMs, queue: [] },
+    );
+  }, [byId, startOnPeer]);
+
+  const transferToLocal = useCallback(async () => {
+    const { peer: p, kind } = getRemoteState();
+    if (!p || p.idle || !kind) return selectOutput("local");
+    const track = byKey.get(p.trackKey);
+    if (!track) {
+      notice(kind === "pc" ? "Bu şarkı telefonda yok" : "Bu şarkı bilgisayarda yok");
+      return;
+    }
+    holdOutput("local");
+    setTransferring(true);
+    // Önce karşı cihaz susar. Yanıt gecikirse beklenmez: buradaki yeni çalma kimliği onu zaten durdurur.
+    if (p.playing) {
+      await Promise.race([
+        peerRequest({ type: "cmd", action: "pause" }, { silent: true }),
+        new Promise((done) => setTimeout(done, 1500)),
+      ]);
+    }
+    const rest = p.queue.map((q) => byKey.get(q.key)).filter((t): t is LocalTrack => !!t);
+    const lib = libraryRef.current;
+    const at = lib.indexOf(track);
+    // Duraklama bildirimi geldiyse kesin konum ondadır.
+    const latest = getRemoteState().peer;
+    const positionMs = Math.round(peerPosition(latest?.trackKey === p.trackKey ? latest : p, Date.now()));
+    try {
+      if (rest.length > 0) await startLocal([track, ...rest], 0, positionMs);
+      else await startLocal(at >= 0 ? lib : [track], Math.max(0, at), positionMs);
+    } catch {
+      notice("Devam ettirilemedi");
+    }
+    settleOutput();
+    setTransferring(false);
+  }, [byKey, startLocal]);
+
+  const transfer = useCallback((to: OutputId) => (to === "peer" ? transferToPeer() : transferToLocal()), [transferToPeer, transferToLocal]);
+
+  const peerQueue = peer?.snapshot?.queue;
   const value = useMemo<PlayerContextValue>(
     () => ({
       playlists,
       library,
       status,
       rescan,
-      current,
-      mediaId: hasQueue ? mediaId : "",
-      playing: hasQueue && playing,
+      current: shown,
+      mediaId: onPeer ? shown?.id ?? "" : hasQueue ? mediaId : "",
+      playing: onPeer ? shownPlaying : hasQueue && playing,
+      onPeer,
+      transfer,
+      playOnPeer,
       now,
       cover: art.cover ?? null,
       tint: art.color ?? (derived && derived.cover === art.cover ? derived.color : null),
       duration: formatTime(durationMs),
       durationMs,
       seek: (fraction) => {
-        if (durationMs > 0) void ViolaPlayer.seek({ positionMs: Math.round(fraction * durationMs) });
+        if (durationMs <= 0) return;
+        if (onPeer) peerSeek(fraction * durationMs);
+        else void ViolaPlayer.seek({ positionMs: Math.round(fraction * durationMs) });
       },
       boosterOn,
       setBooster: (on) => {
@@ -538,23 +710,27 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       sleepAt,
       setSleep: (minutes) => void ViolaPlayer.setSleep({ minutes }),
       playList: (tracks, index) => {
-        queueIds.current = tracks.map((t) => t.id);
-        void ViolaPlayer.setQueue({ tracks, index, play: true });
+        if (onPeer) void playOnPeer(tracks, index);
+        else void startLocal(tracks, index);
       },
       playTrack: (index) => {
-        const lib = libraryRef.current;
-        queueIds.current = lib.map((t) => t.id);
-        void ViolaPlayer.setQueue({ tracks: lib, index, play: true });
+        if (onPeer) void playOnPeer(libraryRef.current, index);
+        else void startLocal(libraryRef.current, index);
       },
-      toggle: () => void (stateRef.current?.playing ? ViolaPlayer.pause() : ViolaPlayer.play()),
-      next: () => void ViolaPlayer.next(),
-      previous: () => void ViolaPlayer.previous(),
+      toggle: () => (onPeer ? peerToggle() : void (stateRef.current?.playing ? ViolaPlayer.pause() : ViolaPlayer.play())),
+      next: () => (onPeer ? peerNext() : void ViolaPlayer.next()),
+      previous: () => (onPeer ? peerPrevious() : void ViolaPlayer.previous()),
       getQueue: async () => {
+        if (onPeer) {
+          const upcoming = (peerQueue ?? []).map((q) => byKey.get(q.key) ?? peerAsTrack(q));
+          return { tracks: shown ? [shown, ...upcoming] : upcoming, index: 0 };
+        }
         const q = await ViolaPlayer.getQueue();
         queueIds.current = q.ids;
-        return { tracks: q.ids.map((id) => byId.get(id)).filter((t): t is LocalTrack => !!t), index: q.index };
+        if (q.pc) rememberEphemeral(q.pc);
+        return { tracks: q.ids.map((id) => byId.get(id) ?? ephemeralTrack(id)).filter((t): t is LocalTrack => !!t), index: q.index };
       },
-      skipTo: (index) => void ViolaPlayer.skipTo({ index }),
+      skipTo: (index) => (onPeer ? peerSkipTo(index) : void ViolaPlayer.skipTo({ index })),
       moveInQueue: async (from, to) => {
         await ViolaPlayer.moveItem({ from, to });
         await syncQueueIds();
@@ -564,6 +740,10 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
         await syncQueueIds();
       },
       addToQueue: async (track, next) => {
+        if (onPeer) {
+          await addToPeerQueue(track, next);
+          return;
+        }
         await ViolaPlayer.addItem({ track, next });
         await syncQueueIds();
       },
@@ -575,12 +755,12 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       isLiked: (t) => likedKeys.includes(trackKey(t)),
       toggleLike,
     }),
-    [playlists, library, status, rescan, current, hasQueue, mediaId, playing, now, art, derived, durationMs, boosterOn, shuffle, repeat, speed, sleepAt, byId, likedKeys, syncQueueIds],
+    [playlists, library, status, rescan, shown, shownPlaying, onPeer, peerQueue, transfer, playOnPeer, startLocal, byKey, hasQueue, mediaId, playing, now, art, derived, durationMs, boosterOn, shuffle, repeat, speed, sleepAt, byId, likedKeys, syncQueueIds, queueVersion],
   );
 
   return (
     <PlayerContext.Provider value={value}>
-      <ProgressContext.Provider value={state?.positionMs ?? 0}>{children}</ProgressContext.Provider>
+      <ProgressContext.Provider value={peer ? peer.positionMs : state?.positionMs ?? 0}>{children}</ProgressContext.Provider>
     </PlayerContext.Provider>
   );
 }

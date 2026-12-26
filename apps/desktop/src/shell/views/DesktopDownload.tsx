@@ -7,10 +7,12 @@ import {
   ViolaDownloader,
   getToolsStatus,
   installTools,
+  searchSongs,
   type DlEvent,
   type Entry,
   type ListInfo,
   type Quality,
+  type SearchHit,
   type ToolProgress,
   type ToolsStatus,
 } from "../../downloader-desktop";
@@ -26,6 +28,16 @@ type Job = Entry & {
 };
 
 const QUALITY_KEY = "viola.dl.quality";
+
+const SEARCH_DEBOUNCE_MS = 400;
+const SEARCH_MIN_CHARS = 2;
+
+const isLink = (text: string) => /^(https?:\/\/|spotify:)/i.test(text);
+const errorText = (e: unknown, fallback: string) =>
+  typeof e === "string" ? e : (e as Error)?.message || fallback;
+
+type SearchState = { query: string; loading: boolean; hits: SearchHit[] | null; error: string | null };
+const NO_SEARCH: SearchState = { query: "", loading: false, hits: null, error: null };
 
 function loadQuality(): Quality {
   try {
@@ -131,6 +143,13 @@ export function DesktopDownload() {
   const [resolvedUrl, setResolvedUrl] = useState("");
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
 
+  const [search, setSearch] = useState<SearchState>(NO_SEARCH);
+  const searchSeq = useRef(0);
+  const searchTimer = useRef<number | undefined>(undefined);
+
+  const text = url.trim();
+  const searchMode = text !== "" && !isLink(text);
+
   const selectAllRef = useRef<HTMLInputElement>(null);
 
   useEffect(ensureJobListener, []);
@@ -149,6 +168,62 @@ export function DesktopDownload() {
       live = false;
     };
   }, []);
+
+  // Her yeni arama ya da iptal sıra numarasını artırır; geç gelen eski yanıtlar yok sayılır.
+  const cancelSearch = useCallback(() => {
+    window.clearTimeout(searchTimer.current);
+    searchSeq.current += 1;
+  }, []);
+
+  const runSearch = useCallback(
+    (query: string) => {
+      cancelSearch();
+      const mine = searchSeq.current;
+      setSearch((s) => ({ ...s, query, loading: true, error: null }));
+      searchSongs(query).then(
+        (hits) => {
+          if (mine === searchSeq.current) setSearch({ query, loading: false, hits, error: null });
+        },
+        (e: unknown) => {
+          if (mine !== searchSeq.current) return;
+          setSearch({ query, loading: false, hits: null, error: errorText(e, "Arama yapılamadı") });
+        },
+      );
+    },
+    [cancelSearch],
+  );
+
+  useEffect(() => {
+    if (!searchMode) {
+      setSearch(NO_SEARCH);
+      return;
+    }
+    if (text.length >= SEARCH_MIN_CHARS) {
+      searchTimer.current = window.setTimeout(() => runSearch(text), SEARCH_DEBOUNCE_MS);
+    } else {
+      setSearch(NO_SEARCH);
+    }
+    return cancelSearch;
+  }, [text, searchMode, runSearch, cancelSearch]);
+
+  /** Arama sonucunun kuyruktaki en yeni işi (kuyruk en yeniden eskiye sıralıdır). */
+  const jobByUrl = useMemo(() => {
+    const map = new Map<string, Job>();
+    for (const j of jobs) if (j.url && !map.has(j.url)) map.set(j.url, j);
+    return map;
+  }, [jobs]);
+
+  // Biten indirmeler, kuyruk temizlense de sonuç satırında "İndirildi" kalsın.
+  useEffect(() => {
+    setSearch((s) => {
+      const finished = (h: SearchHit) => {
+        const state = h.url ? jobByUrl.get(h.url)?.state : undefined;
+        return !h.exists && (state === "done" || state === "exists");
+      };
+      if (!s.hits?.some(finished)) return s;
+      return { ...s, hits: s.hits.map((h) => (finished(h) ? { ...h, exists: true } : h)) };
+    });
+  }, [jobByUrl, search.hits]);
 
   const allSelected = results.length > 0 && selectedIds.size === results.length;
   const someSelected = selectedIds.size > 0 && selectedIds.size < results.length;
@@ -189,7 +264,11 @@ export function DesktopDownload() {
 
   const handleResolve = async (e?: React.FormEvent) => {
     e?.preventDefault();
-    const link = url.trim();
+    if (searchMode) {
+      runSearch(text);
+      return;
+    }
+    const link = text;
     if (!link || resolving) return;
     setResolving(true);
     setResolveError(null);
@@ -250,6 +329,10 @@ export function DesktopDownload() {
     setListInfo(null);
     setSelectedIds(new Set());
     setUrl("");
+  };
+
+  const handleDownloadHit = ({ videoId: _v, exists: _x, ...entry }: SearchHit) => {
+    startDownload([{ ...entry, id: newId() }]);
   };
 
   const toggleAll = () => {
@@ -368,14 +451,14 @@ export function DesktopDownload() {
             <form onSubmit={(e) => void handleResolve(e)} className="flex items-center gap-2">
               <div className="flex h-10 min-w-0 flex-1 items-center rounded-lg border border-white/[0.09] bg-[#16161a] pr-1.5 focus-within:border-viola-primary">
                 <input
-                  type="url"
+                  type="text"
                   value={url}
                   onChange={(e) => {
                     setUrl(e.target.value);
                     if (resolveError) setResolveError(null);
                   }}
-                  placeholder="YouTube, YouTube Music veya Spotify bağlantısı yapıştır"
-                  aria-label="Müzik bağlantısı"
+                  placeholder="Şarkı adı yaz ya da YouTube / Spotify bağlantısı yapıştır"
+                  aria-label="Şarkı adı veya müzik bağlantısı"
                   autoComplete="off"
                   spellCheck={false}
                   className="h-full min-w-0 flex-1 bg-transparent px-3 text-[13.5px] text-viola-text placeholder:text-[#72717b] focus:outline-none"
@@ -383,7 +466,7 @@ export function DesktopDownload() {
                 {url ? (
                   <button
                     type="button"
-                    aria-label="Bağlantıyı temizle"
+                    aria-label="Temizle"
                     onClick={() => {
                       setUrl("");
                       setResolveError(null);
@@ -405,10 +488,10 @@ export function DesktopDownload() {
 
               <button
                 type="submit"
-                disabled={!url.trim() || resolving}
+                disabled={!text || (!searchMode && resolving)}
                 className="viola-press h-10 shrink-0 rounded-lg bg-viola-primary px-4 text-[13px] font-semibold text-white transition-colors hover:bg-[#b10ec7] disabled:opacity-40"
               >
-                {resolving ? "Aranıyor…" : "Bul"}
+                {searchMode ? "Ara" : resolving ? "Aranıyor…" : "Bul"}
               </button>
             </form>
 
@@ -444,8 +527,53 @@ export function DesktopDownload() {
             </div>
           </section>
 
+          {/* İsimle arama sonuçları */}
+          {searchMode && (search.loading || search.error || search.hits) && (
+            <section aria-label="Arama sonuçları" aria-busy={search.loading} className="flex flex-col gap-3">
+              {search.error ? (
+                <div className="flex items-center justify-between gap-3">
+                  <p role="alert" className="min-w-0 text-[13px] text-red-400">
+                    {search.error}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => runSearch(text)}
+                    className="viola-press h-8 shrink-0 rounded-lg border border-white/[0.1] px-3 text-[12px] font-medium text-viola-text transition-colors hover:bg-white/[0.06]"
+                  >
+                    Tekrar dene
+                  </button>
+                </div>
+              ) : (
+                <p role="status" className="viola-tabular truncate text-[12.5px] text-[#8c8a96]">
+                  {search.loading
+                    ? "Aranıyor…"
+                    : search.hits?.length
+                      ? `“${search.query}” için ${search.hits.length} sonuç`
+                      : `“${search.query}” için sonuç bulunamadı. Sanatçı adını da ekleyip dene.`}
+                </p>
+              )}
+
+              {!!search.hits?.length && (
+                <ul
+                  className={`divide-y divide-white/[0.06] border-y border-white/[0.06] transition-opacity ${
+                    search.loading ? "opacity-50" : ""
+                  }`}
+                >
+                  {search.hits.map((h) => (
+                    <SearchRow
+                      key={h.videoId}
+                      hit={h}
+                      job={h.url ? jobByUrl.get(h.url) : undefined}
+                      onDownload={() => handleDownloadHit(h)}
+                    />
+                  ))}
+                </ul>
+              )}
+            </section>
+          )}
+
           {/* Çözülen sonuç listesi */}
-          {results.length > 0 && (
+          {!searchMode && results.length > 0 && (
             <section aria-label="Bulunan şarkılar" className="flex flex-col gap-3">
               {listInfo?.name && (
                 <div className="flex items-center gap-3.5 pb-1">
@@ -658,5 +786,59 @@ export function DesktopDownload() {
         </>
       )}
     </div>
+  );
+}
+
+function SearchRow({ hit, job, onDownload }: { hit: SearchHit; job?: Job; onDownload: () => void }) {
+  const [coverFailed, setCoverFailed] = useState(false);
+  const active = job?.state === "queued" || job?.state === "running";
+  return (
+    <li className="flex items-center gap-3 py-2.5">
+      {hit.cover && !coverFailed ? (
+        <img
+          src={hit.cover}
+          alt=""
+          loading="lazy"
+          referrerPolicy="no-referrer"
+          onError={() => setCoverFailed(true)}
+          className="h-10 w-10 shrink-0 rounded-md object-cover bg-[#18181d]"
+        />
+      ) : (
+        <div className="h-10 w-10 shrink-0 rounded-md bg-[#18181d]" />
+      )}
+      <div className="min-w-0 flex-1">
+        <p className="truncate text-[13.5px] font-medium text-viola-text">{hit.title}</p>
+        <p className="truncate text-[12px] text-[#8c8a96]">
+          {hit.artist || "—"}
+          {hit.album ? ` · ${hit.album}` : ""}
+        </p>
+      </div>
+      <span className="viola-tabular shrink-0 text-[12px] text-[#7e7d87]">
+        {hit.durationMs > 0 ? formatTime(hit.durationMs) : "—"}
+      </span>
+      <div className="flex w-[104px] shrink-0 justify-end">
+        {active ? (
+          <span className="viola-tabular text-[12px] text-[#a1a0aa]">
+            {job.state === "queued" ? "Sırada" : `İndiriliyor · %${Math.round(job.progress * 100)}`}
+          </span>
+        ) : hit.exists ? (
+          <span className="flex items-center gap-1 text-[12px] text-[#8c8a96]">
+            <CheckIcon width={14} height={14} className="text-[#d55be6]" />
+            <span>İndirildi</span>
+          </span>
+        ) : (
+          <button
+            type="button"
+            aria-label={`İndir: ${hit.title}`}
+            title={job?.state === "error" ? job.message : undefined}
+            onClick={onDownload}
+            className="viola-press flex h-8 items-center gap-1.5 rounded-lg border border-white/[0.1] bg-white/[0.04] px-3 text-[12px] font-medium text-viola-text transition-colors hover:bg-white/[0.08]"
+          >
+            <DownloadIcon width={13} height={13} />
+            <span>{job?.state === "error" ? "Tekrar dene" : "İndir"}</span>
+          </button>
+        )}
+      </div>
+    </li>
   );
 }

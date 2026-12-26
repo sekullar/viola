@@ -2,9 +2,11 @@
 //! Dosyalar webview'a yalnızca kullanıcının seçtiği klasörler için açılır (asset protokolü kapsamı çalışma anında genişletilir).
 
 use std::collections::hash_map::DefaultHasher;
+use std::collections::BTreeMap;
 use std::fs;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::UNIX_EPOCH;
 
 use base64::Engine as _;
@@ -213,6 +215,16 @@ fn id_of(p: &Path) -> String {
     format!("{:x}", h.finish())
 }
 
+/// Son taramadaki şarkılar: kimlik → dosya. Akış sunucusu dosyayı yalnız buradan, kimlikle bulur.
+static INDEX: Mutex<BTreeMap<String, PathBuf>> = Mutex::new(BTreeMap::new());
+
+/// Kimliği verilen kütüphane şarkısının gerçek yolu; klasörü artık kütüphanede değilse ya da dosya yoksa None.
+pub fn track_file(app: &AppHandle, id: &str) -> Option<PathBuf> {
+    let file = INDEX.lock().ok()?.get(id).cloned()?;
+    let roots: Vec<PathBuf> = effective_folders(app).0.iter().map(PathBuf::from).collect();
+    contained(&file, &roots)
+}
+
 fn read_track(root: &Path, file: &Path) -> Option<TrackDto> {
     let tagged = lofty::read_from_path(file).ok()?;
     let ms = tagged.properties().duration().as_millis() as u64;
@@ -304,6 +316,12 @@ pub async fn scan_music(app: AppHandle) -> Vec<TrackDto> {
             }
         }
         tracks.sort_by_key(|t| t.title.to_lowercase());
+        if let Ok(mut index) = INDEX.lock() {
+            *index = tracks
+                .iter()
+                .map(|t| (t.id.clone(), PathBuf::from(&t.file)))
+                .collect();
+        }
         tracks
     })
     .await
@@ -395,6 +413,29 @@ fn dominant(img: &image::RgbImage) -> String {
     format!("#{:02x}{:02x}{:02x}", hex(rr), hex(gg), hex(bb))
 }
 
+/// Şarkının kapağı (en uzun kenarı `size`) ve baskın rengi; kapak yoksa None.
+pub fn cover_jpeg(file: &Path, size: u32) -> Option<(Vec<u8>, String)> {
+    let bytes = embedded_picture(file).or_else(|| folder_picture(file))?;
+    let img = image::load_from_memory(&bytes).ok()?.to_rgb8();
+    let color = dominant(&img);
+    let (w, h) = img.dimensions();
+    let k = (size as f32 / w.max(h) as f32).min(1.0);
+    let img = if k < 1.0 {
+        image::imageops::resize(
+            &img,
+            ((w as f32 * k).round() as u32).max(1),
+            ((h as f32 * k).round() as u32).max(1),
+            image::imageops::FilterType::Triangle,
+        )
+    } else {
+        img
+    };
+    let mut buf = Vec::new();
+    let enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut buf, 86);
+    img.write_with_encoder(enc).ok()?;
+    Some((buf, color))
+}
+
 #[tauri::command]
 pub async fn get_cover(app: AppHandle, path: String, size: Option<u32>) -> Option<Cover> {
     if !inside_folders(&app, Path::new(&path)) {
@@ -403,24 +444,7 @@ pub async fn get_cover(app: AppHandle, path: String, size: Option<u32>) -> Optio
     let size = size.unwrap_or(600).clamp(32, 1200);
     tauri::async_runtime::spawn_blocking(move || {
         let file = PathBuf::from(&path);
-        let bytes = embedded_picture(&file).or_else(|| folder_picture(&file))?;
-        let img = image::load_from_memory(&bytes).ok()?.to_rgb8();
-        let color = dominant(&img);
-        let (w, h) = img.dimensions();
-        let k = (size as f32 / w.max(h) as f32).min(1.0);
-        let img = if k < 1.0 {
-            image::imageops::resize(
-                &img,
-                ((w as f32 * k).round() as u32).max(1),
-                ((h as f32 * k).round() as u32).max(1),
-                image::imageops::FilterType::Triangle,
-            )
-        } else {
-            img
-        };
-        let mut buf = Vec::new();
-        let enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut buf, 86);
-        img.write_with_encoder(enc).ok()?;
+        let (buf, color) = cover_jpeg(&file, size)?;
         let b64 = base64::engine::general_purpose::STANDARD.encode(&buf);
         Some(Cover {
             cover: format!("data:image/jpeg;base64,{b64}"),
@@ -434,14 +458,18 @@ pub async fn get_cover(app: AppHandle, path: String, size: Option<u32>) -> Optio
 // ---------- silme ----------
 
 fn inside_folders(app: &AppHandle, file: &Path) -> bool {
-    let Ok(canon) = file.canonicalize() else {
-        return false;
-    };
-    effective_folders(app)
-        .0
+    let roots: Vec<PathBuf> = effective_folders(app).0.iter().map(PathBuf::from).collect();
+    contained(file, &roots).is_some()
+}
+
+/// Dosyanın bağlantıları ve `..` parçaları çözülmüş yolu; klasörlerden birinin içinde değilse None.
+pub fn contained(file: &Path, roots: &[PathBuf]) -> Option<PathBuf> {
+    let canon = file.canonicalize().ok()?;
+    roots
         .iter()
-        .filter_map(|f| PathBuf::from(f).canonicalize().ok())
+        .filter_map(|f| f.canonicalize().ok())
         .any(|root| canon.starts_with(root))
+        .then_some(canon)
 }
 
 /// Yalnızca kütüphane klasörlerinin içindeki dosyalar silinir; silinen sayıyı döndürür.

@@ -19,6 +19,7 @@ import {
 } from "./icons";
 import { Switch } from "./Controls";
 import { SeekBar } from "./SeekBar";
+import { Swap } from "./Swap";
 import type { NowPlaying } from "./MiniPlayer";
 
 type Props = {
@@ -60,6 +61,12 @@ type Props = {
   onAod?: () => void;
   /** Menüden çalan şarkıyı oynatma listesine ekle. */
   onAddToList?: () => void;
+  /** Üstte, kapağın hemen önünde duran cihaz seçici. */
+  devices?: ReactNode;
+  /** Kumandanın altındaki satır (karşı cihazın sesi, çalma devri). */
+  footer?: ReactNode;
+  /** Karşı cihaz kumanda ediliyor: yalnız bu cihazda çalışan ayarlar (karıştırma, tekrar, hız, uyku, booster) gizlenir. */
+  remote?: boolean;
 };
 
 const SPEEDS = [0.75, 1, 1.25, 1.5, 2];
@@ -90,25 +97,6 @@ function setDragging(on: boolean) {
 const START_PX = 6; // sürükleme sayılması için gereken minimum hareket
 const CLOSE_FRACTION = 0.22; // ekranın bu kadarı aşağı çekilirse kapanır
 const CLOSE_VELOCITY = 0.6; // px/ms: hızlı aşağı fırlatma da kapatır
-
-/** Kapak değişince eskisi altta kalır, yenisi üstünde yavaşça belirir (çapraz geçiş). */
-function CoverFade({ src }: { src?: string | null }) {
-  const [prev, setPrev] = useState<string | null>(null);
-  const last = useRef(src);
-  useEffect(() => {
-    if (last.current === src) return;
-    setPrev(last.current ?? null);
-    last.current = src;
-    const t = setTimeout(() => setPrev(null), 800);
-    return () => clearTimeout(t);
-  }, [src]);
-  return (
-    <div className="relative h-full w-full">
-      {prev && <img src={prev} alt="" draggable={false} className="absolute inset-0 h-full w-full object-cover" />}
-      {src && <img key={src} src={src} alt="" draggable={false} className={`relative h-full w-full object-cover ${prev ? "viola-fade-in" : ""}`} />}
-    </div>
-  );
-}
 
 function AodGlyph() {
   return (
@@ -150,6 +138,9 @@ export function PlayerSheet({
   onFlip,
   onAod,
   onAddToList,
+  devices,
+  footer,
+  remote = false,
 }: Props) {
   const drag = useRef({ id: -1, startY: 0, y: 0, active: false, samples: [] as { t: number; y: number }[] });
   const justDragged = useRef(false);
@@ -355,6 +346,7 @@ export function PlayerSheet({
           willChange: "transform, opacity",
         }}
       >
+        {!remote && <>
         <div className="flex items-center gap-3 rounded-xl px-3 py-3">
           <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-viola-primary/20 text-viola-primary">
             <BoltIcon width={20} height={20} />
@@ -416,6 +408,7 @@ export function PlayerSheet({
             </button>
           </div>
         </div>
+        </>}
 
         <button
           onClick={() => {
@@ -450,16 +443,20 @@ export function PlayerSheet({
         </button>
       </div>
 
-      <div className="relative flex flex-1 flex-col justify-center px-7 pb-[calc(var(--viola-safe-bottom)+5.5rem)] pt-4">
+      {devices && <div className="relative flex justify-center px-7 pt-1">{devices}</div>}
+
+      <div className={`relative flex flex-1 flex-col justify-center px-7 pt-4 ${devices ? "pb-[calc(var(--viola-safe-bottom)+2rem)]" : "pb-[calc(var(--viola-safe-bottom)+5.5rem)]"}`}>
         {/* Kapağa çift dokunma: 3D döner, arka yüzde canlı ses görselleştirme (backFace). */}
         <div
-          className="viola-flip mb-8 aspect-square max-h-[42vh] w-full shrink-0"
+          className={`viola-flip aspect-square w-full shrink-0 ${devices ? "mb-6 max-h-[38vh]" : "mb-8 max-h-[42vh]"}`}
           onClick={onCoverClick}
           data-flipped={flipped ? "" : undefined}
         >
           <div className="viola-flip-inner">
             <div className="viola-flip-face overflow-hidden rounded-3xl bg-gradient-to-br from-viola-art-1 to-viola-art-2 shadow-2xl shadow-black/40">
-              <CoverFade src={cover} />
+              <Swap id={cover ?? ""} kind="cover" className="h-full w-full">
+                {cover && <img src={cover} alt="" draggable={false} className="h-full w-full object-cover" />}
+              </Swap>
             </div>
             <div className="viola-flip-face viola-flip-back">
               {flipped && open && backFace}
@@ -467,14 +464,12 @@ export function PlayerSheet({
           </div>
         </div>
 
-        <div className="relative mb-8 flex items-center justify-between [text-shadow:0_1px_10px_rgba(0,0,0,.5)]">
-          <div className="min-w-0">
-            <div key={`${track.title}|${track.artist}`} className="viola-text-in">
-              <p className="truncate font-display text-2xl font-bold tracking-tight">{track.title}</p>
-              <p className="mt-1 truncate text-sm text-white/70">{track.artist}</p>
-            </div>
-          </div>
-          <button
+        <div className={`relative flex items-center ${devices ? "mb-6" : "mb-8"} justify-between [text-shadow:0_1px_10px_rgba(0,0,0,.5)]`}>
+          <Swap id={`${track.title}|${track.artist}`} className="min-w-0 flex-1">
+            <p className="truncate font-display text-2xl font-bold tracking-tight">{track.title}</p>
+            <p className="mt-1 truncate text-sm text-white/70">{track.artist}</p>
+          </Swap>
+          {onLike && <button
             aria-label={liked ? "Beğenmekten vazgeç" : "Beğen"}
             aria-pressed={liked}
             onClick={onLike}
@@ -485,7 +480,7 @@ export function PlayerSheet({
             ) : (
               <HeartOutlineIcon width={26} height={26} className="text-viola-muted" />
             )}
-          </button>
+          </button>}
         </div>
 
         <SeekBar value={track.progress} onSeek={(f) => onSeek?.(f)} onScrub={setScrub} valueText={`${elapsed} / ${duration}`} />
@@ -502,7 +497,7 @@ export function PlayerSheet({
             aria-label={shuffle ? "Karıştırmayı kapat" : "Karıştır"}
             aria-pressed={shuffle}
             onClick={onShuffle}
-            className={`viola-press p-2 ${shuffle ? "text-viola-primary" : "text-white/60"}`}
+            className={`viola-press p-2 ${remote ? "invisible" : ""} ${shuffle ? "text-viola-primary" : "text-white/60"}`}
           >
             <ShuffleIcon width={24} height={24} />
           </button>
@@ -522,11 +517,12 @@ export function PlayerSheet({
           <button
             aria-label={repeat === 0 ? "Tekrar: kapalı" : repeat === 1 ? "Tekrar: tek şarkı" : "Tekrar: tüm liste"}
             onClick={onRepeat}
-            className={`viola-press p-2 ${repeat === 0 ? "text-white/60" : "text-viola-primary"}`}
+            className={`viola-press p-2 ${remote ? "invisible" : ""} ${repeat === 0 ? "text-white/60" : "text-viola-primary"}`}
           >
             {repeat === 1 ? <RepeatOneIcon width={24} height={24} /> : <RepeatIcon width={24} height={24} />}
           </button>
         </div>
+        {footer && <div className="relative mt-5">{footer}</div>}
       </div>
     </div>
     </>

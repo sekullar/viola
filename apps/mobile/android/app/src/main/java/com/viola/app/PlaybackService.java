@@ -32,6 +32,7 @@ public class PlaybackService extends MediaSessionService {
     private ExoPlayer player;
     private StreamRefresher refresher;
     private PresenceSender presence;
+    private PcPreloader preloader;
     private LoudnessEnhancer enhancer;
     private boolean boosterOn;
     private int audioSessionId = C.AUDIO_SESSION_ID_UNSET;
@@ -274,7 +275,7 @@ public class PlaybackService extends MediaSessionService {
         long oldPos = player.getCurrentPosition();
         try {
             xp = new ExoPlayer.Builder(this)
-                .setMediaSourceFactory(new androidx.media3.exoplayer.source.DefaultMediaSourceFactory(StreamHeaders.factory(this)))
+                .setMediaSourceFactory(StreamHeaders.mediaSources(this))
                 .setAudioAttributes(new AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(), false)
                 .setWakeMode(C.WAKE_MODE_LOCAL)
                 .build();
@@ -357,7 +358,7 @@ public class PlaybackService extends MediaSessionService {
         };
         player = new ExoPlayer.Builder(this, renderers)
             // Keşfet akışları (googlevideo) yt-dlp başlıklarıyla istenir; yerel content:// dosyalar eskisi gibi açılır.
-            .setMediaSourceFactory(new androidx.media3.exoplayer.source.DefaultMediaSourceFactory(StreamHeaders.factory(this)))
+            .setMediaSourceFactory(StreamHeaders.mediaSources(this))
             .setAudioAttributes(
                 new AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(),
                 true) // ses odağı: arama gelince durur
@@ -373,6 +374,7 @@ public class PlaybackService extends MediaSessionService {
         VizProcessor.flushHook = () -> fadeHandler.post(this::leadAnchor);
         refresher = new StreamRefresher(this, player); // Keşfet akışı: süresi dolan adresi yeniden çöz, konumdan sürdür
         presence = new PresenceSender(this, player); // Cihazlar arası oynatma durumu (Phoneix köprüsü)
+        preloader = new PcPreloader(this, player); // Bilgisayardan akan sıradaki şarkıları önceden yükler
         player.addListener(new Player.Listener() {
             private int errorStreak;
 
@@ -389,6 +391,18 @@ public class PlaybackService extends MediaSessionService {
                     int code = error.errorCode;
                     boolean io = code >= 2000 && code < 3000;
                     if (io || StreamResolver.isStale(it.localConfiguration.uri.toString())) return;
+                }
+                if (it != null && StreamCachePlan.isPc(it.mediaId)) {
+                    String code = PcStreams.errorCode(error);
+                    ViolaSyncPlugin.notifyStreamError(code);
+                    if (!player.getPlayWhenReady()) return;
+                    if (!"streamfile".equals(code)) { // bilgisayara ulaşılamıyor: sıradaki akış şarkıları da çalmaz
+                        int next = nextWithoutPc();
+                        if (next == C.INDEX_UNSET) return; // konum korunur; Oynat yeniden dener
+                        player.seekToDefaultPosition(next);
+                        player.prepare();
+                        return;
+                    }
                 }
                 if (++errorStreak >= player.getMediaItemCount() || !player.hasNextMediaItem()) return; // hepsi bozuk: dur
                 android.util.Log.w("ViolaPlayer", "şarkı çalınamadı, atlanıyor: " + error.getErrorCodeName());
@@ -426,6 +440,19 @@ public class PlaybackService extends MediaSessionService {
                 return Futures.immediateFuture(new SessionResult(SessionResult.RESULT_ERROR_NOT_SUPPORTED));
             }
         }).build();
+    }
+
+    /** Sırada, bilgisayara bağlanmadan çalınabilecek ilk şarkı (telefondaki ya da önceden yüklenmiş); yoksa INDEX_UNSET. */
+    private int nextWithoutPc() {
+        androidx.media3.common.Timeline t = player.getCurrentTimeline();
+        int i = player.getCurrentMediaItemIndex();
+        for (int n = 1; n < player.getMediaItemCount() && !t.isEmpty(); n++) {
+            i = t.getNextWindowIndex(i, Player.REPEAT_MODE_OFF, player.getShuffleModeEnabled());
+            if (i == C.INDEX_UNSET) break;
+            String id = player.getMediaItemAt(i).mediaId;
+            if (!StreamCachePlan.isPc(id) || PcPreloader.cached(this, id) != null) return i;
+        }
+        return C.INDEX_UNSET;
     }
 
     /** Ses oturumuna bağlı LoudnessEnhancer: açıkken çıkış kazancını artırır. Oturum değişince yeniden kurulur. */
@@ -500,6 +527,7 @@ public class PlaybackService extends MediaSessionService {
         releaseX();
         if (enhancer != null) enhancer.release();
         if (presence != null) presence.release();
+        if (preloader != null) preloader.release();
         if (refresher != null) refresher.release();
         stopRoot();
         session.getPlayer().release();

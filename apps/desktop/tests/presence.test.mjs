@@ -5,49 +5,15 @@ import {
   PRESENCE_MIN_INTERVAL_MS,
   buildPresenceMessage,
   decidePresenceSend,
-  extrapolatePositionMs,
-  findTrackByKey,
-  hasTrackKey,
   makeTrackKey,
-  parseBridgeReply,
   parsePeerRequest,
-  parsePresenceMessage,
 } from "../src/engine/presence.ts";
+import { keyOf, parsePeerSnapshot } from "../../mobile/src/player/remote/logic.ts";
 
-test("trackKey küçük harf + \\u0001 ayracı ile üretilir ve kütüphanede eşlenir", () => {
-  const tracks = [
-    { id: "1", artist: "Kevin MacLeod", title: "Local Forecast" },
-    { id: "2", artist: "Daft Punk", title: "Instant Crush" },
-  ];
-  const key = makeTrackKey({ artist: "Daft Punk", title: "Instant Crush" });
-  assert.equal(key, "daft punk\u0001instant crush");
-  assert.equal(hasTrackKey(tracks, key), true);
-  assert.equal(hasTrackKey(tracks, "DAFT PUNK\u0001INSTANT CRUSH"), true);
-  assert.equal(hasTrackKey(tracks, "unknown\u0001track"), false);
-  assert.equal(hasTrackKey(tracks, ""), false);
-
-  const match = findTrackByKey(tracks, key);
-  assert.equal(match?.index, 1);
-  assert.equal(match?.track.id, "2");
-});
-
-test("extrapolatePositionMs yalnızca çalarken ilerletir ve süreyle sınırlar", () => {
-  const playing = {
-    idle: false,
-    playing: true,
-    positionMs: 83_000,
-    durationMs: 201_000,
-    receivedAt: 1_000_000,
-  };
-  assert.equal(extrapolatePositionMs(playing, 1_004_500), 87_500);
-  assert.equal(extrapolatePositionMs(playing, 1_500_000), 201_000);
-  assert.equal(extrapolatePositionMs(playing, 999_000), 83_000);
-
-  const paused = { ...playing, playing: false };
-  assert.equal(extrapolatePositionMs(paused, 1_020_000), 83_000);
-
-  const idle = { ...playing, idle: true };
-  assert.equal(extrapolatePositionMs(idle, 1_020_000), 0);
+test("trackKey küçük harf + \\u0001 ayracı ile üretilir, ortak anahtarla aynıdır", () => {
+  const t = { artist: "Daft Punk", title: "Instant Crush" };
+  assert.equal(makeTrackKey(t), "daft punk\u0001instant crush");
+  assert.equal(makeTrackKey(t), keyOf(t));
 });
 
 test("decidePresenceSend: 250ms tickleri atlar, 10 sn çapada ve değişimde gönderir, 1/sn hız sınırı uygular", () => {
@@ -127,66 +93,54 @@ test("decidePresenceSend: 250ms tickleri atlar, 10 sn çapada ve değişimde gö
   );
 });
 
-test("parsePresenceMessage aktif ve idle mesajları doğru ayrıştırır", () => {
-  const raw = JSON.stringify({
-    type: "presence",
-    idle: false,
-    playing: true,
-    title: "Song",
-    artist: "Band",
-    trackKey: "band\u0001song",
-    positionMs: 83000,
-    durationMs: 201000,
-    t: 5555,
-  });
-  const parsed = parsePresenceMessage(raw, 9999, "phone", (k) => k === "band\u0001song");
-  assert.deepEqual(parsed, {
-    remoteT: 5555,
-    presence: {
-      device: "phone",
-      idle: false,
-      playing: true,
-      title: "Song",
-      artist: "Band",
-      trackKey: "band\u0001song",
-      positionMs: 83000,
-      durationMs: 201000,
-      receivedAt: 9999,
-      playedLocalKnown: true,
-    },
-  });
+test("kuyruk ve ses değişimi durum yollatır; v2 alanları karşı tarafta aynen çözülür", () => {
+  const base = { hasTrack: true, playing: true, title: "A", artist: "X", positionMs: 1000, durationMs: 200_000 };
+  const queue = [{ title: "B", artist: "Y", key: "y\u0001b" }];
+  const msg = buildPresenceMessage({ ...base, queue, volume: 0.456, claim: 7, v: 2 }, 5000);
+  const sent = { message: msg, sentAt: 5000 };
+  assert.equal(decidePresenceSend(sent, buildPresenceMessage({ ...base, queue, volume: 0.456, claim: 7, v: 2, positionMs: 3000 }, 7000), 7000).kind, "skip");
+  assert.equal(decidePresenceSend(sent, { ...msg, positionMs: 3000, volume: 0.9 }, 7000).kind, "send");
+  assert.equal(decidePresenceSend(sent, { ...msg, positionMs: 3000, queue: [] }, 7000).kind, "send");
 
-  const idleParsed = parsePresenceMessage('{"type":"presence","idle":true,"t":6000}', 10_000, "phone", () => true);
-  assert.equal(idleParsed?.presence.idle, true);
-  assert.equal(idleParsed?.presence.playing, false);
-  assert.equal(idleParsed?.presence.playedLocalKnown, false);
-
-  assert.equal(parsePresenceMessage('{"type":"ping"}', 1, "phone", () => false), null);
-  assert.equal(parsePresenceMessage("not-json", 1, "phone", () => false), null);
+  const snap = parsePeerSnapshot(JSON.stringify(msg), 1);
+  assert.deepEqual([snap.volume, snap.claim, snap.version, snap.queue], [0.46, 7, 2, queue]);
+  // Boştayken de ses ve kimlik bildirilir.
+  const idle = parsePeerSnapshot(buildPresenceMessage({ hasTrack: false, playing: false, volume: 0.5, claim: 7, v: 2 }, 1), 1);
+  assert.deepEqual([idle.idle, idle.volume, idle.claim], [true, 0.5, 7]);
 });
 
-test("parsePeerRequest ve parseBridgeReply geçerli/geçersiz mesajları işler", () => {
+test("parsePeerRequest: v1 komutları", () => {
   assert.deepEqual(parsePeerRequest('{"type":"cmd","action":"toggle"}'), { type: "cmd", action: "toggle" });
-  assert.deepEqual(parsePeerRequest('{"type":"cmd","action":"seek","value":45123.6}'), {
-    type: "cmd",
-    action: "seek",
-    value: 45124,
-  });
-  assert.deepEqual(parsePeerRequest('{"type":"cmd","action":"volume","value":1.5}'), {
-    type: "cmd",
-    action: "volume",
-    value: 1,
-  });
-  assert.equal(parsePeerRequest('{"type":"cmd","action":"seek"}'), null);
-  assert.equal(parsePeerRequest('{"type":"cmd","action":"unknown"}'), null);
-
+  assert.deepEqual(parsePeerRequest('{"type":"cmd","action":"seek","value":45123.6}'), { type: "cmd", action: "seek", value: 45124 });
+  assert.deepEqual(parsePeerRequest('{"type":"cmd","action":"volume","value":1.5}'), { type: "cmd", action: "volume", value: 1 });
   assert.deepEqual(
     parsePeerRequest('{"type":"handoff","trackKey":"Art\\u0001Title","positionMs":12000,"play":false}'),
-    { type: "handoff", trackKey: "art\u0001title", positionMs: 12000, play: false },
+    { type: "handoff", trackKey: "art\u0001title", positionMs: 12000, play: false, queue: [] },
   );
-  assert.equal(parsePeerRequest('{"type":"handoff","trackKey":""}'), null);
+});
 
-  assert.deepEqual(parseBridgeReply('{"ok":true}'), { ok: true });
-  assert.deepEqual(parseBridgeReply('{"ok":false,"error":"notpaired"}'), { ok: false, error: "notpaired" });
-  assert.deepEqual(parseBridgeReply("bad"), { ok: false, error: "invalid" });
+test("parsePeerRequest: v2 komutları", () => {
+  assert.deepEqual(parsePeerRequest({ type: "cmd", action: "playTrack", key: "A\u0001B", queue: ["A\u0001B", 5, "c\u0001d"] }), {
+    type: "cmd", action: "playTrack", key: "a\u0001b", queue: ["a\u0001b", "c\u0001d"],
+  });
+  for (const action of ["queueAdd", "queueNext"]) {
+    assert.deepEqual(parsePeerRequest({ type: "cmd", action, key: "K" }), { type: "cmd", action, key: "k" });
+  }
+  assert.deepEqual(parsePeerRequest({ type: "cmd", action: "skipTo", key: "k", offset: 3 }), { type: "cmd", action: "skipTo", key: "k", offset: 3 });
+  assert.deepEqual(parsePeerRequest({ type: "cmd", action: "library", page: 1 }), { type: "cmd", action: "library", page: 1, since: "" });
+});
+
+test("parsePeerRequest: akış jetonu isteği", () => {
+  assert.deepEqual(parsePeerRequest({ type: "cmd", action: "stream", keys: ["A\u0001B", 4] }), { type: "cmd", action: "stream", keys: ["a\u0001b"] });
+  assert.equal(parsePeerRequest({ type: "cmd", action: "stream", keys: Array(50).fill("k") }).keys.length, 5);
+  assert.deepEqual(parsePeerRequest({ type: "cmd", action: "stream" }), { error: "badvalue" });
+});
+
+test("parsePeerRequest: bilinmeyen eylem ile bozuk alan ayrı hata verir", () => {
+  assert.deepEqual(parsePeerRequest('{"type":"cmd","action":"future"}'), { error: "unsupported" });
+  assert.deepEqual(parsePeerRequest('{"type":"future"}'), { error: "unsupported" });
+  assert.deepEqual(parsePeerRequest('{"type":"cmd","action":"seek"}'), { error: "badvalue" });
+  assert.deepEqual(parsePeerRequest('{"type":"cmd","action":"playTrack"}'), { error: "badvalue" });
+  assert.deepEqual(parsePeerRequest('{"type":"handoff","trackKey":""}'), { error: "badvalue" });
+  assert.deepEqual(parsePeerRequest("not-json"), { error: "badvalue" });
 });

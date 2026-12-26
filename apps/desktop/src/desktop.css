@@ -132,6 +132,9 @@ textarea,
     box-shadow: 0 24px 64px rgba(0, 0, 0, 0.68) !important;
     animation: viola-fade-in 160ms var(--ease-out-strong) both !important;
   }
+  [role="dialog"][aria-label="Şarkı menüsü"] button {
+    padding: 0.5rem 0.75rem;
+  }
   [role="dialog"][aria-label="Şarkı menüsü"] > div:first-child {
     display: none;
   }

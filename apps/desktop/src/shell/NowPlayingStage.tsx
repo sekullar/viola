@@ -83,6 +83,7 @@ export function NowPlayingStage({ open, onClose }: { open: boolean; onClose: () 
     setSleep,
     isLiked,
     toggleLike,
+    onPeer,
   } = usePlayer();
   const menu = useTrackMenu();
   const [mode, setMode] = useState<StageMode>("split");
@@ -135,6 +136,8 @@ export function NowPlayingStage({ open, onClose }: { open: boolean; onClose: () 
         </div>
 
         <div className="flex items-center gap-1.5">
+          {/* Hız, güçlendirici ve uyku yalnız bu bilgisayarda çalışır. */}
+          {!onPeer && <>
           <button
             type="button"
             onClick={nextSpeed}
@@ -178,6 +181,7 @@ export function NowPlayingStage({ open, onClose }: { open: boolean; onClose: () 
             <MoonIcon width={14} height={14} />
             {sleepMinsLeft > 0 && <span>{sleepMinsLeft} dk</span>}
           </button>
+          </>}
 
           <button
             type="button"
@@ -290,8 +294,9 @@ export function NowPlayingStage({ open, onClose }: { open: boolean; onClose: () 
             type="button"
             aria-label={shuffle ? "Karışık çalmayı kapat" : "Karışık çal"}
             aria-pressed={shuffle}
+            disabled={onPeer}
             onClick={toggleShuffle}
-            className={`viola-press flex h-9 w-9 items-center justify-center rounded-full transition-colors ${
+            className={`disabled:pointer-events-none disabled:opacity-25 viola-press flex h-9 w-9 items-center justify-center rounded-full transition-colors ${
               shuffle ? "text-[#d55be6]" : "text-white/60 hover:bg-white/[0.08] hover:text-white"
             }`}
           >
@@ -325,8 +330,9 @@ export function NowPlayingStage({ open, onClose }: { open: boolean; onClose: () 
             type="button"
             aria-label="Tekrar kipini değiştir"
             aria-pressed={repeat > 0}
+            disabled={onPeer}
             onClick={cycleRepeat}
-            className={`viola-press flex h-9 w-9 items-center justify-center rounded-full transition-colors ${
+            className={`disabled:pointer-events-none disabled:opacity-25 viola-press flex h-9 w-9 items-center justify-center rounded-full transition-colors ${
               repeat > 0 ? "text-[#d55be6]" : "text-white/60 hover:bg-white/[0.08] hover:text-white"
             }`}
           >

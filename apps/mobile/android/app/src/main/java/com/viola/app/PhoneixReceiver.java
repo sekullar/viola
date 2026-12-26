@@ -6,9 +6,14 @@ import android.content.Intent;
 import android.media.AudioManager;
 import android.os.Build;
 import android.os.Bundle;
+import androidx.media3.common.C;
 import androidx.media3.common.MediaItem;
+import androidx.media3.common.MediaMetadata;
 import androidx.media3.common.Player;
+import androidx.media3.common.Timeline;
 import java.util.List;
+import java.util.Locale;
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 /**
@@ -75,6 +80,16 @@ public class PhoneixReceiver extends BroadcastReceiver {
         norm.put("positionMs", idle ? 0L : Math.max(0L, m.optLong("positionMs", 0L)));
         norm.put("durationMs", idle ? 0L : Math.max(0L, m.optLong("durationMs", 0L)));
         norm.put("receivedAt", System.currentTimeMillis());
+        // v2 alanları (eski masaüstü yollamaz)
+        long claim = Math.max(0L, m.optLong("claim", 0L));
+        norm.put("v", m.optInt("v", 1));
+        norm.put("claim", claim);
+        double volume = m.optDouble("volume", Double.NaN);
+        if (!Double.isNaN(volume)) norm.put("volume", volume);
+        JSONArray queue = idle ? null : m.optJSONArray("queue");
+        if (queue != null) norm.put("queue", queue);
+        PlaybackClaim.observe(app, claim);
+        if (norm.optBoolean("playing", false)) PresenceSender.yieldTo(app, claim);
         ViolaSyncPlugin.onPeerPresence(app, norm);
     }
 
@@ -90,6 +105,14 @@ public class PhoneixReceiver extends BroadcastReceiver {
             if (ok) PresenceSender.notifyNow();
             return ok ? new JSONObject().put("ok", true) : new JSONObject().put("ok", false).put("error", "failed");
         }
+        if ("library".equals(action)) return LibraryShare.reply(app, m.optInt("page", 0), m.optString("since", ""));
+        if ("playTrack".equals(action) || "queueAdd".equals(action) || "queueNext".equals(action) || "skipTo".equals(action)) {
+            String key = m.optString("key", "").toLowerCase(Locale.ROOT);
+            if (key.isEmpty()) return new JSONObject().put("ok", false).put("error", "badvalue");
+            if ("playTrack".equals(action)) return startQueue(app, m, key, 0L, true);
+            if ("skipTo".equals(action)) return skipTo(app, key, m.optInt("offset", 0));
+            return enqueue(app, m, key, "queueNext".equals(action));
+        }
         final double seekVal;
         if ("seek".equals(action)) {
             if (!m.has("value") || m.isNull("value")) return new JSONObject().put("ok", false).put("error", "badvalue");
@@ -97,7 +120,7 @@ public class PhoneixReceiver extends BroadcastReceiver {
             if (Double.isNaN(seekVal)) return new JSONObject().put("ok", false).put("error", "badvalue");
         } else if (!("toggle".equals(action) || "play".equals(action) || "pause".equals(action)
             || "next".equals(action) || "previous".equals(action))) {
-            return new JSONObject().put("ok", false).put("error", "badaction");
+            return new JSONObject().put("ok", false).put("error", "unsupported");
         } else {
             seekVal = 0;
         }
@@ -131,9 +154,7 @@ public class PhoneixReceiver extends BroadcastReceiver {
                     break;
             }
         });
-        if (!ok) return new JSONObject().put("ok", false).put("error", "failed");
-        PresenceSender.notifyNow();
-        return new JSONObject().put("ok", true);
+        return done(ok);
     }
 
     /**
@@ -158,24 +179,68 @@ public class PhoneixReceiver extends BroadcastReceiver {
     static JSONObject handleHandoff(Context app, JSONObject m) throws Exception {
         if (!PhoneixBridge.isPhoneixTransport(app)) return new JSONObject().put("ok", false).put("error", "notpaired");
         if (!PhoneixBridge.isPresenceEnabled(app)) return new JSONObject().put("ok", false).put("error", "disabled");
-        String trackKey = m.optString("trackKey", "");
+        String key = m.optString("trackKey", "").toLowerCase(Locale.ROOT);
         long positionMs = Math.max(0L, m.optLong("positionMs", 0L));
-        boolean play = m.optBoolean("play", true);
-        return executeLocalHandoff(app, trackKey, positionMs, play);
+        return startQueue(app, m, key, positionMs, m.optBoolean("play", true));
     }
 
-    /** trackKey ile yerel MediaStore kütüphanesinde şarkıyı bulur, kuyruğa alır, konuma sarar ve play ise çalar. */
-    static JSONObject executeLocalHandoff(Context app, String trackKey, long positionMs, boolean play) throws Exception {
+    /**
+     * Anahtarla istenen şarkıyı (ve varsa kuyruğu) kurar, konuma sarar ve play ise çalar. Telefonda olmayanlar, komut akış
+     * bilgisi taşıyorsa bilgisayardan akar (PcStreams).
+     */
+    private static JSONObject startQueue(Context app, JSONObject m, String key, long positionMs, boolean play) throws Exception {
+        String refusal = PcStreams.refusal(app, m);
+        if (refusal != null) return new JSONObject().put("ok", false).put("error", refusal);
         int[] index = new int[] { 0 };
-        List<MediaItem> items = ViolaPlayerPlugin.findHandoffQueue(app, trackKey, index);
-        if (items == null || items.isEmpty()) return new JSONObject().put("ok", false).put("error", "notfound");
-        final int startIndex = index[0];
-        final long startPos = Math.max(0L, positionMs);
-        boolean ok = PresenceSender.runWithController(app, 6000L, c -> {
-            c.setMediaItems(items, startIndex, startPos);
+        List<MediaItem> items = key.isEmpty() ? null : LibraryShare.queue(app, key, m.optJSONArray("queue"), PcStreams.accept(app, m), index);
+        if (items == null) return notFound("library");
+        return done(PresenceSender.runWithController(app, 6000L, c -> {
+            c.setMediaItems(items, index[0], positionMs);
             c.prepare();
             if (play) c.play(); else c.pause();
+        }));
+    }
+
+    private static JSONObject enqueue(Context app, JSONObject m, String key, boolean next) throws Exception {
+        String refusal = PcStreams.refusal(app, m);
+        if (refusal != null) return new JSONObject().put("ok", false).put("error", refusal);
+        MediaItem local = LibraryShare.item(app, key);
+        MediaItem item = local != null ? local : PcStreams.accept(app, m).get(key);
+        if (item == null) return notFound("library");
+        return done(PresenceSender.runWithController(app, 6000L, c -> ViolaPlayerPlugin.insertItem(c, item, next)));
+    }
+
+    /** Sıradaki şarkılardan birine atlar. Kuyruk arada değiştiyse `offset` yerine anahtarla aranır. */
+    private static JSONObject skipTo(Context app, String key, int offset) throws Exception {
+        final boolean[] found = new boolean[] { false };
+        boolean ok = PresenceSender.runWithController(app, 6000L, c -> {
+            Timeline t = c.getCurrentTimeline();
+            int target = C.INDEX_UNSET;
+            int i = c.getCurrentMediaItemIndex();
+            for (int step = 1; step <= c.getMediaItemCount() && !t.isEmpty(); step++) {
+                i = t.getNextWindowIndex(i, Player.REPEAT_MODE_OFF, c.getShuffleModeEnabled());
+                if (i == C.INDEX_UNSET) break;
+                MediaMetadata md = c.getMediaItemAt(i).mediaMetadata;
+                boolean same = key.equals(PresenceSender.trackKey(
+                    md.artist == null ? "" : md.artist.toString(), md.title == null ? "" : md.title.toString()));
+                if (!same) continue;
+                if (target == C.INDEX_UNSET || step == offset) target = i;
+                if (step >= offset) break;
+            }
+            if (target == C.INDEX_UNSET) return;
+            found[0] = true;
+            c.seekToDefaultPosition(target);
+            c.play();
         });
+        return ok && !found[0] ? notFound("queue") : done(ok);
+    }
+
+    /** reason: "library" (şarkı bu cihazda yok) ya da "queue" (kuyrukta artık yok). */
+    private static JSONObject notFound(String reason) throws Exception {
+        return new JSONObject().put("ok", false).put("error", "notfound").put("reason", reason);
+    }
+
+    private static JSONObject done(boolean ok) throws Exception {
         if (!ok) return new JSONObject().put("ok", false).put("error", "failed");
         PresenceSender.notifyNow();
         return new JSONObject().put("ok", true);

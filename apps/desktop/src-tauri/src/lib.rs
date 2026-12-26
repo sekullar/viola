@@ -1,13 +1,14 @@
 mod downloader;
 mod library;
 mod phoneix_bridge;
+mod stream;
 mod sync;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
+use tauri::{AppHandle, Emitter, Manager, RunEvent, State, WindowEvent};
 
 /// Pencere kapatılınca uygulama tepsiye küçülsün mü (müzik çalmaya devam eder). Arayüz açılışta ve ayar değişince bildirir.
 struct CloseToTray(AtomicBool);
@@ -31,6 +32,7 @@ pub fn run() {
         .manage(CloseToTray(AtomicBool::new(true)))
         .manage(sync::SyncService::new())
         .manage(downloader::DownloadService::new())
+        .manage(stream::StreamService::new())
         .setup(|app| {
             library::allow_saved_folders(app.handle());
             downloader::allow_dirs(app.handle());
@@ -104,10 +106,17 @@ pub fn run() {
             downloader::dl_tools_status,
             downloader::dl_tools_install,
             downloader::dl_resolve,
+            downloader::dl_search,
             downloader::dl_start,
             downloader::dl_cancel,
             downloader::dl_save_cover,
+            stream::stream_open,
         ])
-        .run(tauri::generate_context!())
-        .expect("Viola başlatılamadı");
+        .build(tauri::generate_context!())
+        .expect("Viola başlatılamadı")
+        .run(|app, event| {
+            if let RunEvent::Exit = event {
+                app.state::<stream::StreamService>().stop();
+            }
+        });
 }

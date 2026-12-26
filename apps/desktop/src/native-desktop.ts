@@ -3,7 +3,6 @@ import type { LocalTrack, PlayerState, RepeatMode, ViolaPlayerPlugin, VizFrame }
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { initSyncBridge } from "./sync-desktop";
-import { initPresence } from "./presence-desktop";
 import { insertEntry, moveEntry, nextIndex, removeEntry, shuffleAfterCurrent, type QueueEntry } from "./engine/queue";
 
 export type { LocalTrack, PlayerState, RepeatMode, ViolaPlayerPlugin, VizFrame };
@@ -55,17 +54,10 @@ let queue: Entry[] = [];
 let originalQueue: Entry[] | null = null;
 let index = 0;
 let lastLibrary: LocalTrack[] = [];
-const libraryListeners = new Set<(tracks: LocalTrack[]) => void>();
-function updateLibrarySnapshot(tracks: LocalTrack[]) {
-  lastLibrary = tracks;
-  libraryListeners.forEach((cb) => cb(tracks));
-}
 export function getCurrentTrack(): LocalTrack | null { return queue[index]?.track ?? null; }
+/** Çalandan sonraki en çok `max` şarkı, çalma sırasıyla. */
+export function getUpcomingTracks(max: number): LocalTrack[] { return queue.slice(index + 1, index + 1 + max).map((e) => e.track); }
 export function getLibrarySnapshot(): LocalTrack[] { return lastLibrary; }
-export function subscribeLibrary(cb: (tracks: LocalTrack[]) => void): () => void {
-  libraryListeners.add(cb);
-  return () => { libraryListeners.delete(cb); };
-}
 let shuffle = false;
 let repeat: RepeatMode = 0;
 let speed = 1;
@@ -117,7 +109,8 @@ function advance(play = true) {
 
 function wire(el: HTMLAudioElement) {
   el.addEventListener("play", () => { if (el !== audio) return; void audioContext?.resume().catch(() => {}); emit(); });
-  el.addEventListener("pause", () => { if (el === audio) emit(); });
+  // Şarkı bitince gelen "pause" bildirilmez: ardından sıradaki başlar; yoksa karşı cihaz bir an "durdu" görür.
+  el.addEventListener("pause", () => { if (el === audio && !el.ended) emit(); });
   el.addEventListener("seeked", () => { if (el === audio) emit(); });
   el.addEventListener("loadedmetadata", () => { if (el === audio) emit(); });
   el.addEventListener("ended", () => {
@@ -343,8 +336,16 @@ function addListener<K extends keyof EventMap>(event: K, cb: (value: EventMap[K]
 }
 // Kullanıcı ses seviyesi (0..1). Uyku zamanlayıcısının kısma eğrisi bununla çarpılır, böylece ikisi çakışmaz.
 let userVolume = 1;
+const volumeListeners = new Set<(v: number) => void>();
+export function getDesktopVolume(): number { return userVolume; }
+/** Ses, çubuktan ya da telefondan değişince bildirilir. */
+export function subscribeDesktopVolume(cb: (v: number) => void): () => void {
+  volumeListeners.add(cb);
+  return () => { volumeListeners.delete(cb); };
+}
 export function setDesktopVolume(v: number) {
-  userVolume = Math.max(0, Math.min(1, Number.isFinite(v) ? v : 1));
+  const next = Math.max(0, Math.min(1, Number.isFinite(v) ? v : 1));
+  if (next !== userVolume) { userVolume = next; volumeListeners.forEach((cb) => cb(next)); }
   if (!sleepFadeTimer) applyOutputGain(userVolume);
 }
 
@@ -361,14 +362,14 @@ export const ViolaPlayer: ViolaPlayerPlugin = {
           fileByUri.set(uri, t.file);
           return { id: t.id, title: t.title, artist: t.artist, album: t.album, durationMs: t.durationMs, albumId: 0, uri, path: t.path, added: t.added };
         });
-        updateLibrarySnapshot(tracks);
+        lastLibrary = tracks;
         return { tracks };
       }
     }
     // Klasörde müzik yoksa (ya da tarayıcıda geliştirirken) örnek şarkı gösterilir.
     const tracks: LocalTrack[] = [];
     for (const sample of SAMPLE) tracks.push({ ...sample, durationMs: await probeDuration(sample.uri) });
-    updateLibrarySnapshot(tracks);
+    lastLibrary = tracks;
     return { tracks };
   },
   async setQueue({ tracks, index: requested, play = true, positionMs = 0 }) {
@@ -502,4 +503,3 @@ try {
 
 // Telefonla eşitleme köprüsü: gelen `sync` isteklerini beğeni/playlist birleştirme katmanına bağlar (Rust sunucusu: src-tauri/src/sync.rs).
 initSyncBridge();
-initPresence();

@@ -777,7 +777,7 @@ fn auto_register_due(last_try: Option<std::time::Instant>, now: std::time::Insta
         .unwrap_or(true)
 }
 
-fn hosts() -> Vec<String> {
+pub(crate) fn hosts() -> Vec<String> {
     let mut normal = Vec::new();
     let mut tailscale = Vec::new();
     let mut virtuals = Vec::new();

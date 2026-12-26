@@ -8,3 +8,5 @@ export * from "./components/TabBar";
 export * from "./components/MiniPlayer";
 export * from "./components/PlayerSheet";
 export * from "./components/SeekBar";
+export * from "./components/Swap";
+export * from "./components/Devices";

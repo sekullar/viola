@@ -1,38 +1,18 @@
-/** Saf presence mantığı (DOM / Tauri bağımsız; node --test ile doğrudan test edilebilir). */
+/** Masaüstünün saf presence mantığı: durum gönderme kararı ve gelen isteklerin çözümlenmesi (node --test ile sınanır). */
 
-export type PeerDevice = "phone" | "pc";
+export type SimpleAction = "toggle" | "play" | "pause" | "next" | "previous";
 
-export type PeerCommandAction =
-  | "toggle"
-  | "play"
-  | "pause"
-  | "next"
-  | "previous"
-  | "seek"
-  | "volume";
-
-export type PeerPresenceState = {
-  device: PeerDevice;
-  idle: boolean;
-  playing: boolean;
-  title: string;
-  artist: string;
-  trackKey: string;
-  positionMs: number;
-  durationMs: number;
-  receivedAt: number;
-  playedLocalKnown: boolean;
-};
-
-export type PeerPresence = PeerPresenceState | null;
+export type WireQueueItem = { title: string; artist: string; key: string };
+/** Protokol v2'de eklenen alanlar; eski telefon yok sayar. */
+type WireExtras = { v?: number; claim?: number; volume?: number };
 
 export type PresenceWireMessage =
-  | {
+  | (WireExtras & {
       type: "presence";
       idle: true;
       t: number;
-    }
-  | {
+    })
+  | (WireExtras & {
       type: "presence";
       idle: false;
       playing: boolean;
@@ -41,35 +21,19 @@ export type PresenceWireMessage =
       trackKey: string;
       positionMs: number;
       durationMs: number;
+      queue?: WireQueueItem[];
       t: number;
-    };
-
-export type ParsedPeerPresence = {
-  presence: PeerPresenceState;
-  remoteT: number;
-};
+    });
 
 export type ParsedPeerRequest =
-  | {
-      type: "cmd";
-      action: Exclude<PeerCommandAction, "seek" | "volume">;
-    }
-  | {
-      type: "cmd";
-      action: "seek";
-      value: number;
-    }
-  | {
-      type: "cmd";
-      action: "volume";
-      value: number;
-    }
-  | {
-      type: "handoff";
-      trackKey: string;
-      positionMs: number;
-      play: boolean;
-    };
+  | { type: "cmd"; action: SimpleAction }
+  | { type: "cmd"; action: "seek" | "volume"; value: number }
+  | { type: "cmd"; action: "playTrack"; key: string; queue: string[] }
+  | { type: "cmd"; action: "queueAdd" | "queueNext"; key: string }
+  | { type: "cmd"; action: "skipTo"; key: string; offset: number }
+  | { type: "cmd"; action: "library"; page: number; since: string }
+  | { type: "cmd"; action: "stream"; keys: string[] }
+  | { type: "handoff"; trackKey: string; positionMs: number; play: boolean; queue: string[] };
 
 export type PresenceThrottleState = {
   message: PresenceWireMessage;
@@ -92,36 +56,6 @@ export function makeTrackKey(track: { title: string; artist: string }): string {
   return `${track.artist}\u0001${track.title}`.toLowerCase();
 }
 
-export function findTrackByKey<T extends { title: string; artist: string }>(
-  tracks: readonly T[],
-  key: string,
-): { track: T; index: number } | null {
-  if (!key) return null;
-  const target = key.toLowerCase();
-  for (let i = 0; i < tracks.length; i++) {
-    if (makeTrackKey(tracks[i]) === target) {
-      return { track: tracks[i], index: i };
-    }
-  }
-  return null;
-}
-
-export function hasTrackKey(tracks: readonly { title: string; artist: string }[], key: string): boolean {
-  return findTrackByKey(tracks, key) !== null;
-}
-
-export function extrapolatePositionMs(
-  presence: Pick<PeerPresenceState, "idle" | "playing" | "positionMs" | "durationMs" | "receivedAt">,
-  nowMs: number,
-): number {
-  if (presence.idle) return 0;
-  const base = Number.isFinite(presence.positionMs) ? Math.max(0, presence.positionMs) : 0;
-  const dur = Number.isFinite(presence.durationMs) ? Math.max(0, presence.durationMs) : 0;
-  const elapsed = presence.playing && Number.isFinite(nowMs) ? Math.max(0, nowMs - presence.receivedAt) : 0;
-  const pos = base + elapsed;
-  return dur > 0 ? Math.min(pos, dur) : pos;
-}
-
 export function buildPresenceMessage(
   input: {
     hasTrack: boolean;
@@ -130,12 +64,17 @@ export function buildPresenceMessage(
     artist?: string;
     positionMs?: number;
     durationMs?: number;
-  },
+    queue?: WireQueueItem[];
+  } & WireExtras,
   nowMs: number,
 ): PresenceWireMessage {
   const t = Number.isFinite(nowMs) ? Math.round(nowMs) : 0;
+  const extras: WireExtras = {};
+  if (input.v !== undefined) extras.v = input.v;
+  if (input.claim !== undefined) extras.claim = input.claim;
+  if (input.volume !== undefined) extras.volume = Math.round(input.volume * 100) / 100;
   if (!input.hasTrack) {
-    return { type: "presence", idle: true, t };
+    return { type: "presence", idle: true, ...extras, t };
   }
   const title = input.title ?? "";
   const artist = input.artist ?? "";
@@ -150,6 +89,8 @@ export function buildPresenceMessage(
     trackKey: makeTrackKey({ title, artist }),
     positionMs,
     durationMs,
+    ...(input.queue ? { queue: input.queue } : {}),
+    ...extras,
     t,
   };
 }
@@ -167,104 +108,56 @@ function asObject(raw: unknown): Record<string, unknown> | null {
   return value as Record<string, unknown>;
 }
 
-export function parsePresenceMessage(
-  raw: unknown,
-  receivedAt: number,
-  device: PeerDevice,
-  isKnownLocal: (trackKey: string) => boolean,
-): ParsedPeerPresence | null {
-  const obj = asObject(raw);
-  if (!obj || obj.type !== "presence") return null;
-  const remoteT = typeof obj.t === "number" && Number.isFinite(obj.t) ? obj.t : 0;
-  if (obj.idle === true) {
-    return {
-      remoteT,
-      presence: {
-        device,
-        idle: true,
-        playing: false,
-        title: "",
-        artist: "",
-        trackKey: "",
-        positionMs: 0,
-        durationMs: 0,
-        receivedAt,
-        playedLocalKnown: false,
-      },
-    };
-  }
-  const title = typeof obj.title === "string" ? obj.title : "";
-  const artist = typeof obj.artist === "string" ? obj.artist : "";
-  const rawKey = typeof obj.trackKey === "string" && obj.trackKey.length > 0
-    ? obj.trackKey.toLowerCase()
-    : title || artist
-      ? makeTrackKey({ title, artist })
-      : "";
-  const positionMs = typeof obj.positionMs === "number" && Number.isFinite(obj.positionMs)
-    ? Math.max(0, Math.round(obj.positionMs))
-    : 0;
-  const durationMs = typeof obj.durationMs === "number" && Number.isFinite(obj.durationMs)
-    ? Math.max(0, Math.round(obj.durationMs))
-    : 0;
-  return {
-    remoteT,
-    presence: {
-      device,
-      idle: false,
-      playing: Boolean(obj.playing),
-      title,
-      artist,
-      trackKey: rawKey,
-      positionMs,
-      durationMs,
-      receivedAt,
-      playedLocalKnown: rawKey.length > 0 ? isKnownLocal(rawKey) : false,
-    },
-  };
-}
+const text = (v: unknown): string => (typeof v === "string" ? v : "");
+const count = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) ? Math.max(0, Math.round(v)) : 0);
+/** Tek istekte kabul edilen kuyruk uzunluğu (gönderen en çok 200 yollar). */
+const MAX_QUEUE_KEYS = 1000;
+/** Telefonun tek istekte yenileyebileceği akış jetonu. */
+const MAX_STREAM_KEYS = 5;
+const keyList = (v: unknown): string[] =>
+  Array.isArray(v) ? v.slice(0, MAX_QUEUE_KEYS).filter((k): k is string => typeof k === "string").map((k) => k.toLowerCase()) : [];
 
-export function parsePeerRequest(raw: unknown): ParsedPeerRequest | null {
+/**
+ * Telefondan gelen isteği çözer. Hata: "unsupported" (bu sürüm tanımıyor; karşı taraf "güncel değil" der) ya da
+ * "badvalue" (eylem tanındı, alanları bozuk).
+ */
+export function parsePeerRequest(raw: unknown): ParsedPeerRequest | { error: "unsupported" | "badvalue" } {
   const obj = asObject(raw);
-  if (!obj || typeof obj.type !== "string") return null;
-  if (obj.type === "cmd") {
-    const action = obj.action;
-    if (typeof action !== "string") return null;
-    if (SIMPLE_ACTIONS.has(action)) {
-      return { type: "cmd", action: action as Exclude<PeerCommandAction, "seek" | "volume"> };
-    }
-    if (action === "seek") {
-      if (typeof obj.value !== "number" || !Number.isFinite(obj.value)) return null;
-      return { type: "cmd", action: "seek", value: Math.max(0, Math.round(obj.value)) };
-    }
-    if (action === "volume") {
-      if (typeof obj.value !== "number" || !Number.isFinite(obj.value)) return null;
-      return { type: "cmd", action: "volume", value: Math.max(0, Math.min(1, obj.value)) };
-    }
-    return null;
-  }
+  if (!obj) return { error: "badvalue" };
   if (obj.type === "handoff") {
-    if (typeof obj.trackKey !== "string" || obj.trackKey.length === 0) return null;
-    const positionMs = typeof obj.positionMs === "number" && Number.isFinite(obj.positionMs)
-      ? Math.max(0, Math.round(obj.positionMs))
-      : 0;
-    const play = typeof obj.play === "boolean" ? obj.play : true;
-    return {
-      type: "handoff",
-      trackKey: obj.trackKey.toLowerCase(),
-      positionMs,
-      play,
-    };
+    const trackKey = text(obj.trackKey).toLowerCase();
+    if (!trackKey) return { error: "badvalue" };
+    return { type: "handoff", trackKey, positionMs: count(obj.positionMs), play: obj.play !== false, queue: keyList(obj.queue) };
   }
-  return null;
+  if (obj.type !== "cmd") return { error: "unsupported" };
+
+  const action = text(obj.action);
+  if (SIMPLE_ACTIONS.has(action)) return { type: "cmd", action: action as SimpleAction };
+  const key = text(obj.key).toLowerCase();
+  switch (action) {
+    case "seek":
+    case "volume":
+      if (typeof obj.value !== "number" || !Number.isFinite(obj.value)) return { error: "badvalue" };
+      return { type: "cmd", action, value: action === "seek" ? count(obj.value) : Math.max(0, Math.min(1, obj.value)) };
+    case "playTrack":
+      return key ? { type: "cmd", action, key, queue: keyList(obj.queue) } : { error: "badvalue" };
+    case "queueAdd":
+    case "queueNext":
+      return key ? { type: "cmd", action, key } : { error: "badvalue" };
+    case "skipTo":
+      return key ? { type: "cmd", action, key, offset: count(obj.offset) } : { error: "badvalue" };
+    case "library":
+      return { type: "cmd", action, page: count(obj.page), since: text(obj.since) };
+    case "stream": {
+      const keys = keyList(obj.keys).slice(0, MAX_STREAM_KEYS);
+      return keys.length ? { type: "cmd", action, keys } : { error: "badvalue" };
+    }
+    default:
+      return { error: "unsupported" };
+  }
 }
 
-export function parseBridgeReply(raw: unknown): { ok: boolean; error?: string } {
-  const obj = asObject(raw);
-  if (!obj) return { ok: false, error: "invalid" };
-  const ok = obj.ok === true;
-  const error = typeof obj.error === "string" ? obj.error : undefined;
-  return error !== undefined ? { ok, error } : { ok };
-}
+const queueText = (m: PresenceWireMessage): string => (m.idle ? "" : (m.queue ?? []).map((q) => q.key).join("\u0002"));
 
 export function decidePresenceSend(
   prev: PresenceThrottleState | null,
@@ -282,7 +175,7 @@ export function decidePresenceSend(
   const elapsed = Math.max(0, nowMs - prev.sentAt);
   let changed = false;
 
-  if (prev.message.idle !== next.idle) {
+  if (prev.message.idle !== next.idle || prev.message.volume !== next.volume || queueText(prev.message) !== queueText(next)) {
     changed = true;
   } else if (!prev.message.idle && !next.idle) {
     if (

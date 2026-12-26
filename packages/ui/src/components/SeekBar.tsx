@@ -9,6 +9,8 @@ type Props = {
   onScrub?: (fraction: number | null) => void;
   /** Ekran okuyucu için konum metni (örn. "1:23 / 3:45"). */
   valueText?: string;
+  /** Ekran okuyucu adı; varsayılan "İlerleme". */
+  label?: string;
 };
 
 const clamp = (n: number) => Math.min(1, Math.max(0, n));
@@ -17,7 +19,7 @@ const clamp = (n: number) => Math.min(1, Math.max(0, n));
  * Sürüklenebilir ilerleme çubuğu. Dolgu scaleX ile çizilir; sürüklerken çubuk kalınlaşır (transform).
  * Üst katmandaki sheet sürüklemesiyle çakışmaması için pointerdown yukarı yayılmaz.
  */
-export function SeekBar({ value, onSeek, onScrub, valueText }: Props) {
+export function SeekBar({ value, onSeek, onScrub, valueText, label = "İlerleme" }: Props) {
   const ref = useRef<HTMLDivElement>(null);
   const dragging = useRef(false);
   const [local, setLocal] = useState<number | null>(null);
@@ -47,7 +49,7 @@ export function SeekBar({ value, onSeek, onScrub, valueText }: Props) {
     <div
       ref={ref}
       role="slider"
-      aria-label="İlerleme"
+      aria-label={label}
       aria-valuemin={0}
       aria-valuemax={100}
       aria-valuenow={Math.round(shown * 100)}

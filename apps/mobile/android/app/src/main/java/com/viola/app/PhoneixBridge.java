@@ -10,6 +10,8 @@ final class PhoneixBridge {
     static final String APP = "viola";
     static final String PREFS = "viola_sync";
     static final String PREF_PRESENCE_ENABLED = "viola.devices.presence";
+    /** "Bilgisayardan akış" ayarı (varsayılan açık). */
+    static final String PREF_PC_STREAM = "viola.devices.pcstream";
     static final String PREF_PEER_PRESENCE = "peerPresenceJson";
     private static final Uri URI = Uri.parse("content://app.phoneix.bridge");
 
@@ -66,6 +68,14 @@ final class PhoneixBridge {
 
     static void setPresenceEnabled(Context ctx, boolean on) {
         prefs(ctx).edit().putBoolean(PREF_PRESENCE_ENABLED, on).apply();
+    }
+
+    static boolean isPcStreamEnabled(Context ctx) {
+        return prefs(ctx).getBoolean(PREF_PC_STREAM, true);
+    }
+
+    static void setPcStreamEnabled(Context ctx, boolean on) {
+        prefs(ctx).edit().putBoolean(PREF_PC_STREAM, on).apply();
     }
 
     /** Yanıt beklemeden mesaj yollar (BRIDGE.md bölüm 3 send). */

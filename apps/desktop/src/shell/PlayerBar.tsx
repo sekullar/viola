@@ -1,5 +1,5 @@
-import { useEffect, useState } from "react";
-import { setDesktopVolume } from "../native-desktop";
+import { useEffect, useRef, useState } from "react";
+import { setDesktopVolume, subscribeDesktopVolume } from "../native-desktop";
 import {
   HeartIcon,
   HeartOutlineIcon,
@@ -12,8 +12,11 @@ import {
   RepeatOneIcon,
   SeekBar,
   ShuffleIcon,
+  Swap,
 } from "@viola/ui";
 import { formatTime, usePlayer, usePlayerPosition } from "../../../mobile/src/player/PlayerProvider";
+import { setPeerVolume, useRemote } from "../../../mobile/src/player/remote/store";
+import { PeerOutput } from "./components/PeerOutput";
 import {
   ExpandIcon,
   LyricsIcon,
@@ -90,19 +93,40 @@ export function PlayerBar({ panelOpen, panelTab, onSelectPanelTab, onOpenStage }
     toggleLike,
     library,
     playTrack,
+    onPeer,
   } = usePlayer();
+  const peerVolume = useRemote().peer?.volume ?? null;
 
   const [volume, setVolume] = useState<number>(loadInitialVolume);
   const [muted, setMuted] = useState(false);
 
-  const effectiveVolume = muted ? 0 : volume;
+  const ownVolume = muted ? 0 : volume;
   useEffect(() => {
-    setDesktopVolume(effectiveVolume / 100);
-  }, [effectiveVolume]);
+    setDesktopVolume(ownVolume / 100);
+  }, [ownVolume]);
+  // Ses telefondan değiştirildiyse çubuk da ona uyar.
+  useEffect(
+    () =>
+      subscribeDesktopVolume((v) => {
+        const next = Math.round(v * 100);
+        if (next === ownVolume) return;
+        setMuted(false);
+        setVolume(next);
+      }),
+    [ownVolume],
+  );
+  // Çıkış telefonken ses çubuğu telefonunkini gösterir ve değiştirir; eski sürüm sesini bildirmez: çubuk pasif.
+  const volumeUnknown = onPeer && peerVolume === null;
+  const effectiveVolume = onPeer ? Math.round((peerVolume ?? 0) * 100) : ownVolume;
+  const unmuteTo = useRef(0.5);
   const liked = current ? isLiked(current) : false;
 
   const updateVolume = (nextVal: number) => {
     const clamped = Math.max(0, Math.min(100, nextVal));
+    if (onPeer) {
+      setPeerVolume(clamped / 100);
+      return;
+    }
     setVolume(clamped);
     if (clamped > 0 && muted) setMuted(false);
     try {
@@ -113,6 +137,11 @@ export function PlayerBar({ panelOpen, panelTab, onSelectPanelTab, onOpenStage }
   };
 
   const toggleMute = () => {
+    if (onPeer) {
+      if (peerVolume) unmuteTo.current = peerVolume;
+      setPeerVolume(peerVolume ? 0 : unmuteTo.current);
+      return;
+    }
     setMuted((m) => !m);
   };
 
@@ -150,13 +179,15 @@ export function PlayerBar({ panelOpen, panelTab, onSelectPanelTab, onOpenStage }
           aria-label="Tam ekran oynatıcıyı aç"
           className="viola-press group relative h-[50px] w-[50px] shrink-0 overflow-hidden rounded-lg bg-[#17171c] disabled:cursor-default disabled:opacity-55"
         >
-          {cover ? (
-            <img src={cover} alt="" draggable={false} className="h-full w-full object-cover" />
-          ) : (
-            <div className="flex h-full w-full items-center justify-center">
-              <ViolaMark className="h-5 w-5 opacity-70" />
-            </div>
-          )}
+          <Swap id={cover ?? ""} kind="cover" className="h-full w-full">
+            {cover ? (
+              <img src={cover} alt="" draggable={false} className="h-full w-full object-cover" />
+            ) : (
+              <div className="flex h-full w-full items-center justify-center">
+                <ViolaMark className="h-5 w-5 opacity-70" />
+              </div>
+            )}
+          </Swap>
           {now && (
             <span className="absolute inset-0 flex items-center justify-center bg-black/55 opacity-0 transition-opacity duration-150 group-hover:opacity-100">
               <ExpandIcon width={16} height={16} className="text-white" />
@@ -164,7 +195,7 @@ export function PlayerBar({ panelOpen, panelTab, onSelectPanelTab, onOpenStage }
           )}
         </button>
 
-        <div className="min-w-0 flex-1">
+        <Swap id={now ? `${now.title}|${now.artist}` : ""} className="min-w-0 flex-1">
           {now ? (
             <>
               <button
@@ -177,9 +208,9 @@ export function PlayerBar({ panelOpen, panelTab, onSelectPanelTab, onOpenStage }
               <p className="truncate text-[12px] text-[#96949f]">{now.artist}</p>
             </>
           ) : (
-            <p className="truncate text-[13px] text-[#72717b]">Seçili şarkı yok</p>
+            <p className="truncate text-[13px] text-[#72717b]">{onPeer ? "Telefonda çalan yok: bir şarkı seç" : "Seçili şarkı yok"}</p>
           )}
-        </div>
+        </Swap>
 
         {current && (
           <button
@@ -203,9 +234,10 @@ export function PlayerBar({ panelOpen, panelTab, onSelectPanelTab, onOpenStage }
             type="button"
             aria-label={shuffle ? "Karışık çalmayı kapat" : "Karışık çal"}
             aria-pressed={shuffle}
-            title="Karışık"
+            title={onPeer ? "Karışık çalma telefondan ayarlanır" : "Karışık"}
+            disabled={onPeer}
             onClick={toggleShuffle}
-            className={`viola-press relative flex h-8 w-8 items-center justify-center rounded-lg transition-colors ${
+            className={`viola-press relative flex h-8 w-8 items-center justify-center rounded-lg transition-colors disabled:pointer-events-none disabled:opacity-25 ${
               shuffle
                 ? "text-[#d55be6]"
                 : "text-[#8c8a96] hover:bg-white/[0.06] hover:text-viola-text"
@@ -254,9 +286,10 @@ export function PlayerBar({ panelOpen, panelTab, onSelectPanelTab, onOpenStage }
             type="button"
             aria-label={repeatLabel}
             aria-pressed={repeat > 0}
-            title={repeatLabel}
+            title={onPeer ? "Tekrar telefondan ayarlanır" : repeatLabel}
+            disabled={onPeer}
             onClick={cycleRepeat}
-            className={`viola-press relative flex h-8 w-8 items-center justify-center rounded-lg transition-colors ${
+            className={`viola-press relative flex h-8 w-8 items-center justify-center rounded-lg transition-colors disabled:pointer-events-none disabled:opacity-25 ${
               repeat > 0
                 ? "text-[#d55be6]"
                 : "text-[#8c8a96] hover:bg-white/[0.06] hover:text-viola-text"
@@ -272,8 +305,9 @@ export function PlayerBar({ panelOpen, panelTab, onSelectPanelTab, onOpenStage }
         <SeekCluster disabled={!now} />
       </div>
 
-      {/* Sağ: Yan panel sekmeleri + Ses + Tam ekran */}
-      <div className="flex w-[26%] min-w-[215px] max-w-[340px] items-center justify-end gap-1">
+      {/* Sağ: Yan panel sekmeleri + Ses + Tam ekran; telefon bağlıyken altında cihaz seçici */}
+      <div className="flex w-[26%] min-w-[258px] max-w-[340px] flex-col items-end gap-1">
+      <div className="flex items-center justify-end gap-1">
         {panelButtons.map(({ tab, label, icon: Icon }) => {
           const active = panelOpen && panelTab === tab;
           return (
@@ -300,10 +334,10 @@ export function PlayerBar({ panelOpen, panelTab, onSelectPanelTab, onOpenStage }
 
         <div className="mx-1.5 h-4 w-px bg-white/[0.08]" aria-hidden />
 
-        <div className="flex items-center gap-1.5">
+        <div className={`flex items-center gap-1.5 ${volumeUnknown ? "pointer-events-none opacity-30" : ""}`}>
           <button
             type="button"
-            aria-label={muted || effectiveVolume === 0 ? "Sesi aç" : "Sesi kapat"}
+            aria-label={(!onPeer && muted) || effectiveVolume === 0 ? "Sesi aç" : "Sesi kapat"}
             onClick={toggleMute}
             className="viola-press flex h-8 w-8 items-center justify-center rounded-lg text-[#96949f] transition-colors hover:bg-white/[0.06] hover:text-viola-text"
           >
@@ -311,7 +345,8 @@ export function PlayerBar({ panelOpen, panelTab, onSelectPanelTab, onOpenStage }
           </button>
           <input
             type="range"
-            aria-label="Ses seviyesi"
+            aria-label={onPeer ? "Telefonun sesi" : "Ses seviyesi"}
+            disabled={volumeUnknown}
             min={0}
             max={100}
             step={1}
@@ -334,6 +369,8 @@ export function PlayerBar({ panelOpen, panelTab, onSelectPanelTab, onOpenStage }
         >
           <ExpandIcon width={16} height={16} />
         </button>
+      </div>
+      <PeerOutput />
       </div>
     </footer>
   );

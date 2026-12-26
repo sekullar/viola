@@ -25,6 +25,15 @@ export type ToolProgress = {
   message?: string;
 };
 
+/** İsimle arama sonucu; `exists`: şarkı indirme klasöründe zaten var. */
+export type SearchHit = Omit<Entry, "id"> & { videoId: string; exists: boolean };
+
+/** Şarkı adıyla YouTube Music / YouTube araması yapar. */
+export async function searchSongs(query: string, limit = 20): Promise<SearchHit[]> {
+  if (!inTauri) throw new Error("Arama yalnızca masaüstü uygulamasında çalışır");
+  return invoke<SearchHit[]>("dl_search", { query, limit });
+}
+
 export async function getToolsStatus(): Promise<ToolsStatus> {
   if (!inTauri) {
     return { ready: false, ytDlp: null, ffmpeg: null, dir: "" };

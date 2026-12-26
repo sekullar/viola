@@ -1,10 +1,14 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { ArrowDownIcon, CheckIcon, HeartIcon, HeartOutlineIcon, ListIcon, PlusSmallIcon, QueueIcon, TrashIcon } from "@viola/ui";
+import { ArrowDownIcon, CheckIcon, ComputerIcon, HeartIcon, HeartOutlineIcon, ListIcon, PhoneIcon, PlusSmallIcon, QueueIcon, TrashIcon } from "@viola/ui";
 import type { LocalTrack } from "../player/native";
 import { usePlayer } from "../player/PlayerProvider";
 import { openSendToPc } from "../player/pcTransfer";
+import { keyOf } from "../player/remote/logic";
+import { addToPeerQueue, canStreamToPeer, ensurePeerLibrary, onRemoteNotice, useRemote } from "../player/remote/store";
+import { isPeerTrack } from "../player/remote/usePeerPlayback";
 import { useSyncState } from "../player/syncClient";
 import { addToList, createList, removeFromList, trackKey, useUserLists } from "../player/userData";
+import { StreamBadge } from "./StreamBadge";
 import { TrackArt } from "./TrackArt";
 
 type Opts = {
@@ -40,6 +44,7 @@ export function TrackMenuProvider({ children }: { children: ReactNode }) {
     timer.current = setTimeout(() => setMessage(null), 2000);
   }, []);
   useEffect(() => () => clearTimeout(timer.current), []);
+  useEffect(() => onRemoteNotice(toast), [toast]);
 
   const open = useCallback((track: LocalTrack, opts: Opts = {}) => {
     setView(opts.startView ?? "main");
@@ -77,7 +82,20 @@ type PanelProps = {
 };
 
 function Panel({ track, opts, view, setView, onClose, toast }: PanelProps) {
-  const { addToQueue, isLiked, toggleLike, deleteTracks, playlists } = usePlayer();
+  const { addToQueue, isLiked, toggleLike, deleteTracks, playlists, onPeer, playOnPeer } = usePlayer();
+  const remote = useRemote();
+  // Karşı cihaz bağlıyken orada çalma seçenekleri; orada olmayan şarkı buradan akıtılır, akıtılamıyorsa seçilemez.
+  const peerName = remote.kind === "pc" ? "Bilgisayarda" : "Telefonda";
+  const notThere = remote.library.status === "ready" && !remote.library.keys.has(keyOf(track));
+  const streamed = notThere && canStreamToPeer(track);
+  const peerMissing = notThere && !streamed;
+  const peerActions = [
+    { label: "çal", icon: remote.kind === "pc" ? ComputerIcon : PhoneIcon, run: () => void playOnPeer([track], 0) },
+    { label: "sıradaki yap", icon: ArrowDownIcon, run: () => void addToPeerQueue(track, true) },
+    { label: "sıraya ekle", icon: QueueIcon, run: () => void addToPeerQueue(track, false) },
+  ];
+  const onlyOnPeer = isPeerTrack(track);
+  useEffect(() => void ensurePeerLibrary(), []);
   const folders = playlists.filter((pl) => pl.kind === "folder"); // indirilen (Spotify) playlist'leri
   const lists = useUserLists();
   const viaPhoneix = useSyncState().transport === "phoneix";
@@ -132,12 +150,28 @@ function Panel({ track, opts, view, setView, onClose, toast }: PanelProps) {
 
         {view === "main" ? (
           <>
-            <button className={row} onClick={act(() => addToQueue(track, true), "Sıradaki olarak eklendi")}>
-              <ArrowDownIcon className={icon} /> Sıradaki olarak çal
-            </button>
-            <button className={row} onClick={act(() => addToQueue(track, false), "Kuyruğa eklendi")}>
-              <QueueIcon className={icon} /> Kuyruğa ekle
-            </button>
+            {!onPeer && !onlyOnPeer && (
+              <>
+                <button className={row} onClick={act(() => addToQueue(track, true), "Sıradaki olarak eklendi")}>
+                  <ArrowDownIcon className={icon} /> Sıradaki olarak çal
+                </button>
+                <button className={row} onClick={act(() => addToQueue(track, false), "Kuyruğa eklendi")}>
+                  <QueueIcon className={icon} /> Kuyruğa ekle
+                </button>
+              </>
+            )}
+            {remote.online && (
+              <>
+                {peerActions.map(({ label, icon: Icon, run }) => (
+                  <button key={label} className={`${row} disabled:opacity-40`} disabled={peerMissing} onClick={() => { onClose(); run(); }}>
+                    <Icon className={icon} />
+                    <span className="min-w-0 flex-1">{peerName} {label}</span>
+                    {streamed && <StreamBadge />}
+                    {peerMissing && <span className="shrink-0 text-xs font-normal">{peerName} yok</span>}
+                  </button>
+                ))}
+              </>
+            )}
             <button
               className={row}
               onClick={act(() => toggleLike(track), liked ? "Beğenilerden çıkarıldı" : "Beğenilenlere eklendi")}
@@ -148,7 +182,7 @@ function Panel({ track, opts, view, setView, onClose, toast }: PanelProps) {
             <button className={row} onClick={() => setView("lists")}>
               <ListIcon className={icon} /> Playlist'e ekle
             </button>
-            {viaPhoneix && (
+            {viaPhoneix && !onlyOnPeer && (
               <button className={row} onClick={() => { onClose(); openSendToPc([track]); }}>
                 <ArrowDownIcon className={`${icon} -rotate-90`} /> Bilgisayara gönder
               </button>
@@ -161,9 +195,11 @@ function Panel({ track, opts, view, setView, onClose, toast }: PanelProps) {
                 <CheckIcon className={icon} /> "{opts.fromList}" listesinden çıkar
               </button>
             )}
-            <button className={`${row} text-red-400`} onClick={remove}>
-              <TrashIcon className="h-[22px] w-[22px] text-red-400" /> Cihazdan sil
-            </button>
+            {!onlyOnPeer && (
+              <button className={`${row} text-red-400`} onClick={remove}>
+                <TrashIcon className="h-[22px] w-[22px] text-red-400" /> Cihazdan sil
+              </button>
+            )}
           </>
         ) : (
           <>

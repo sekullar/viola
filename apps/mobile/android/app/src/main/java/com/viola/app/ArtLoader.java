@@ -72,6 +72,10 @@ public class ArtLoader implements BitmapLoader {
                     }
                 }
             }
+            if (PcStreams.isPc(uri)) {
+                byte[] jpeg = PcStreams.cover(ctx, PcStreams.idOf(uri));
+                if (jpeg != null) bmp = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.length);
+            }
             if ("http".equals(uri.getScheme()) || "https".equals(uri.getScheme())) bmp = loadRemote(uri);
             if (bmp == null) throw new IllegalStateException("Kapak yok");
             return bmp;

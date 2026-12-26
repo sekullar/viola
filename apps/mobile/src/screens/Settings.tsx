@@ -5,6 +5,7 @@ import { Button, ChevronDownIcon, Slider, Switch, defaultMotion, overshootPercen
 import { useSettings } from "../settings";
 import { VIZ_AUTO_KEY, VIZ_BASS_KEY, VIZ_COMP_KEY, VIZ_DELAY_KEY, VIZ_PUNCH_KEY, loadVizAuto, loadVizBass, loadVizComp, loadVizDelay, loadVizPunch } from "../components/Visualizer";
 import { SyncCard } from "../components/SyncCard";
+import { ViolaSync } from "../player/syncClient";
 import { loadFade, loadNormalize, saveFade, saveNormalize } from "../player/PlayerProvider";
 
 const FADE_OPTIONS = [0, 3, 5, 8, 12];
@@ -45,7 +46,9 @@ export function Settings() {
   const [vizBass, setVizBass] = useState(loadVizBass);
   const [measured, setMeasured] = useState(-1);
   const [ctl, setCtl] = useState({ enabled: false, paired: false });
+  const [pcStream, setPcStream] = useState(true);
   useEffect(() => {
+    void ViolaSync.pcStream().then((r) => setPcStream(r.enabled)).catch(() => {});
     void ViolaPlayer.vizLead().then((r) => setMeasured(r.lead)).catch(() => {});
     void ViolaPlayer.getControl().then(setCtl).catch(() => {});
   }, []);
@@ -71,6 +74,25 @@ export function Settings() {
       </section>
 
       <SyncCard />
+
+      <section className="mt-4 rounded-viola-card border border-viola-border bg-viola-surface p-4">
+        <div className="flex items-center justify-between gap-4">
+          <div>
+            <p className="font-medium">Bilgisayardan akış</p>
+            <p className="mt-0.5 text-xs text-viola-dim">
+              Telefonda olmayan şarkılar bilgisayardan seçilince aynı Wi-Fi üzerinden çalar. Telefona kaydedilmez, mobil veri kullanılmaz.
+            </p>
+          </div>
+          <Switch
+            label="Bilgisayardan akış"
+            checked={pcStream}
+            onChange={(v) => {
+              setPcStream(v);
+              void ViolaSync.pcStream({ enabled: v }).then((r) => setPcStream(r.enabled)).catch(() => {});
+            }}
+          />
+        </div>
+      </section>
 
       <section className="mt-4 rounded-viola-card border border-viola-border bg-viola-surface p-4">
         <p className="font-medium">Yumuşak geçiş</p>

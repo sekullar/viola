@@ -3,6 +3,8 @@ import type { LocalTrack } from "../../../../mobile/src/player/native";
 import { formatTime, usePlayer } from "../../../../mobile/src/player/PlayerProvider";
 import { TrackArt } from "../../../../mobile/src/components/TrackArt";
 import { useTrackMenu } from "../../../../mobile/src/components/TrackMenu";
+import { StreamBadge } from "../../../../mobile/src/components/StreamBadge";
+import { usePeerHas } from "../../../../mobile/src/player/remote/store";
 import { EqBars } from "./EqBars";
 
 type Props = {
@@ -15,6 +17,7 @@ type Props = {
 export function TrackTable({ tracks, onPlay, fromList, showAlbum = true }: Props) {
   const { current, playing, toggle, isLiked, toggleLike } = usePlayer();
   const menu = useTrackMenu();
+  const peerHas = usePeerHas();
 
   const resolveFromList = (t: LocalTrack) =>
     typeof fromList === "function" ? fromList(t) : fromList;
@@ -39,11 +42,13 @@ export function TrackTable({ tracks, onPlay, fromList, showAlbum = true }: Props
           const active = current?.id === track.id;
           const liked = isLiked(track);
           const listName = resolveFromList(track);
+          const streamed = peerHas !== null && !peerHas(track);
+          const press = () => (active ? toggle() : onPlay(index));
 
           return (
             <li
               key={`${track.id}:${index}`}
-              onDoubleClick={() => (active ? toggle() : onPlay(index))}
+              onDoubleClick={press}
               onContextMenu={(e) => {
                 e.preventDefault();
                 menu.open(track, { fromList: listName });
@@ -56,7 +61,7 @@ export function TrackTable({ tracks, onPlay, fromList, showAlbum = true }: Props
                 <button
                   type="button"
                   aria-label={active && playing ? `${track.title} duraklat` : `${track.title} oynat`}
-                  onClick={() => (active ? toggle() : onPlay(index))}
+                  onClick={press}
                   className="viola-press flex h-7 w-7 items-center justify-center rounded-md text-[#8c8a96] hover:text-white"
                 >
                   {active ? (
@@ -83,7 +88,7 @@ export function TrackTable({ tracks, onPlay, fromList, showAlbum = true }: Props
 
               <button
                 type="button"
-                onClick={() => (active ? toggle() : onPlay(index))}
+                onClick={press}
                 className="flex min-w-0 items-center gap-3 text-left"
               >
                 <TrackArt uri={track.uri} className="h-9 w-9 rounded-md" />
@@ -95,7 +100,10 @@ export function TrackTable({ tracks, onPlay, fromList, showAlbum = true }: Props
                   >
                     {track.title}
                   </p>
-                  <p className="truncate text-[12px] text-[#8c8a96]">{track.artist}</p>
+                  <p className="flex min-w-0 items-center gap-1.5 text-[12px] text-[#8c8a96]">
+                    <span className="truncate">{track.artist}</span>
+                    {streamed && <StreamBadge />}
+                  </p>
                 </div>
               </button>
 

@@ -85,3 +85,12 @@ export const CheckIcon = (p: P) => (
 export const PlusSmallIcon = (p: P) => (
   <svg {...stroke(p)}><path d="M12 5v14M5 12h14" /></svg>
 );
+export const PhoneIcon = (p: P) => (
+  <svg {...stroke(p)}><rect x="6.5" y="2.5" width="11" height="19" rx="2.5" /><path d="M11 18.5h2" /></svg>
+);
+export const ComputerIcon = (p: P) => (
+  <svg {...stroke(p)}><rect x="3" y="4" width="18" height="12" rx="2" /><path d="M8 20h8M12 16v4" /></svg>
+);
+export const VolumeIcon = (p: P) => (
+  <svg {...stroke(p)}><path d="M11 5 6.5 9H3v6h3.5L11 19V5ZM15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9 9 0 0 1 0 13" /></svg>
+);

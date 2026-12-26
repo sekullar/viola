@@ -103,6 +103,17 @@ pub struct ResolveResult {
     pub list: Option<ListInfo>,
 }
 
+/// İsimle arama sonucu: indirme kuyruğuna doğrudan verilebilen kayıt ve indirilme durumu.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchHit {
+    #[serde(flatten)]
+    pub entry: ResolvedEntry,
+    pub video_id: String,
+    /// Şarkı indirme klasöründe (veya bir liste alt klasöründe) zaten var.
+    pub exists: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DownloadEntry {
@@ -750,7 +761,7 @@ pub mod song_match {
         Err(last_err)
     }
 
-    fn ytm_songs(agent: &ureq::Agent, q: &str) -> Result<Vec<Cand>, String> {
+    fn ytm_songs_json(agent: &ureq::Agent, q: &str) -> Result<Value, String> {
         let body = json!({
             "context": {
                 "client": {
@@ -763,19 +774,38 @@ pub mod song_match {
             "query": q,
             "params": SONGS_PARAMS
         });
-        let j = post_innertube(
+        post_innertube(
             agent,
             "https://music.youtube.com/youtubei/v1/search?prettyPrint=false",
             &body,
             "67",
             YTM_VER,
-        )?;
+        )
+    }
+
+    fn ytm_songs(agent: &ureq::Agent, q: &str) -> Result<Vec<Cand>, String> {
+        Ok(parse_ytm_songs(&ytm_songs_json(agent, q)?, false))
+    }
+
+    /// İsimle arama: önce YouTube Music şarkıları, hiç sonuç yoksa YouTube videoları.
+    /// `Err`: servislere ulaşılamadı (yt-dlp yedeğine düşülebilir).
+    pub fn search(agent: &ureq::Agent, q: &str) -> Result<Vec<Cand>, String> {
+        let songs = ytm_songs_json(agent, q).map(|j| parse_ytm_songs(&j, true));
+        match songs {
+            Ok(v) if !v.is_empty() => Ok(v),
+            _ => yt_videos(agent, q),
+        }
+    }
+
+    /// YouTube Music "Şarkılar" yanıtını ayrıştırır. `plain_artists`: sanatçı sayfası bağlantısı
+    /// olmayan adlar da alınır (listede göstermek için; eşleştirme puanlaması bunu kullanmaz).
+    pub(super) fn parse_ytm_songs(j: &Value, plain_artists: bool) -> Vec<Cand> {
         let mut out = Vec::new();
         let Some(tabs) = j
             .pointer("/contents/tabbedSearchResultsRenderer/tabs")
             .and_then(|v| v.as_array())
         else {
-            return Ok(out);
+            return out;
         };
         let dur_re = Regex::new(r"^\d+(:\d\d){1,2}$").unwrap();
         for tab in tabs {
@@ -851,6 +881,18 @@ pub mod song_match {
                                 }
                             }
                         }
+                        if artists.is_empty() && plain_artists {
+                            // "Sanatçı • Albüm • 3:45" satırının ilk bölümü
+                            let first: String = t1
+                                .iter()
+                                .filter_map(|x| x.get("text").and_then(|v| v.as_str()))
+                                .take_while(|t| t.trim() != "•")
+                                .collect();
+                            let first = first.trim();
+                            if !first.is_empty() && first != album && !dur_re.is_match(first) {
+                                artists.push(first.to_string());
+                            }
+                        }
                     }
                     let thumb = r
                         .pointer("/thumbnail/musicThumbnailRenderer/thumbnail/thumbnails")
@@ -874,7 +916,7 @@ pub mod song_match {
                 }
             }
         }
-        Ok(out)
+        out
     }
 
     fn yt_videos(agent: &ureq::Agent, q: &str) -> Result<Vec<Cand>, String> {
@@ -1690,6 +1732,180 @@ pub fn resolve_url_with_tools(tools: &ToolPaths, url: &str) -> Result<ResolveRes
 }
 
 // ============================================================================
+// İsimle arama
+// ============================================================================
+
+const MAX_QUERY_CHARS: usize = 200;
+const MAX_SEARCH_RESULTS: usize = 25;
+
+/// Arama metnini temizler: kontrol karakterleri ve fazla boşluklar atılır, uzunluk sınırlanır.
+pub fn clean_query(raw: &str) -> Result<String, String> {
+    let spaced: String = raw
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    let joined = spaced.split_whitespace().collect::<Vec<_>>().join(" ");
+    let cut: String = joined.chars().take(MAX_QUERY_CHARS).collect();
+    let q = cut.trim().to_string();
+    if q.is_empty() {
+        return Err("Aranacak şarkı adını yaz".to_string());
+    }
+    Ok(q)
+}
+
+/// yt-dlp yedek aramasının argümanları. Metin `--` sonrasında ve `ytsearchN:` ön ekiyle verilir;
+/// bu yüzden hiçbir zaman seçenek ya da bağlantı olarak yorumlanmaz.
+fn ytdlp_search_args(query: &str, limit: usize) -> Vec<String> {
+    let mut args: Vec<String> = [
+        "-J",
+        "--flat-playlist",
+        "--no-warnings",
+        "--socket-timeout",
+        "15",
+        "--encoding",
+        "utf-8",
+        "--",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+    args.push(format!("ytsearch{limit}:{query}"));
+    args
+}
+
+fn is_video_id(id: &str) -> bool {
+    id.len() == 11
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+fn entry_from_cand(c: &song_match::Cand) -> ResolvedEntry {
+    if c.video {
+        // Video başlıkları ("Sanatçı - Başlık (Official Video)") bağlantı çözümüyle aynı kuralla temizlenir.
+        return yt_entry_from_json(
+            &json!({
+                "title": c.title,
+                "uploader": c.artists.join(", "),
+                "thumbnail": c.thumb,
+                "duration": c.dur,
+            }),
+            c.url(),
+            None,
+        );
+    }
+    ResolvedEntry {
+        title: c.title.trim().to_string(),
+        artist: c.artists.join(", "),
+        album: c.album.clone(),
+        cover: c.thumb.clone(),
+        duration_ms: c.dur.max(0) as u64 * 1000,
+        source: "yt".to_string(),
+        url: Some(c.url()),
+        query: None,
+        preview: None,
+        playlist: None,
+    }
+}
+
+/// yt-dlp `ytsearchN:` çıktısını (video kimliği, kayıt) listesine çevirir.
+fn parse_ytdlp_search(j: &Value) -> Vec<(String, ResolvedEntry)> {
+    j.get("entries")
+        .and_then(|v| v.as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|e| {
+            let id = e.get("id").and_then(|v| v.as_str())?;
+            // Süresi olmayanlar canlı yayın; kanal ve liste sonuçlarının kimliği 11 karakter değildir.
+            e.get("duration").and_then(|v| v.as_f64())?;
+            let url = format!("https://www.youtube.com/watch?v={id}");
+            Some((id.to_string(), yt_entry_from_json(e, url, None)))
+        })
+        .collect()
+}
+
+fn ytdlp_search(
+    tools: &ToolPaths,
+    query: &str,
+    limit: usize,
+) -> Result<Vec<(String, ResolvedEntry)>, String> {
+    if !tools.yt_dlp.is_file() {
+        return Err(
+            "Arama servisine ulaşılamadı ve indirme araçları yüklü değil. İnternet bağlantını kontrol et"
+                .to_string(),
+        );
+    }
+    let output = hidden_cmd(&tools.yt_dlp)
+        .env("PYTHONIOENCODING", "utf-8")
+        .args(ytdlp_search_args(query, limit))
+        .output()
+        .map_err(|e| format!("yt-dlp başlatılamadı: {e}"))?;
+    if !output.status.success() {
+        return Err("Arama yapılamadı. İnternet bağlantını kontrol edip tekrar dene".to_string());
+    }
+    let j: Value = serde_json::from_slice(&output.stdout)
+        .map_err(|e| format!("yt-dlp çıktısı okunamadı: {e}"))?;
+    Ok(parse_ytdlp_search(&j))
+}
+
+/// Şarkı indirme klasörünün kökünde ya da bir liste alt klasöründe var mı?
+fn is_downloaded(downloads_root: &Path, playlists: &[String], e: &ResolvedEntry) -> bool {
+    find_existing_track(downloads_root, None, &e.artist, &e.title).is_some()
+        || playlists
+            .iter()
+            .any(|p| find_existing_track(downloads_root, Some(p), &e.artist, &e.title).is_some())
+}
+
+fn playlist_dirs(downloads_root: &Path) -> Vec<String> {
+    fs::read_dir(downloads_root)
+        .map(|rd| {
+            rd.flatten()
+                .filter(|e| e.path().is_dir())
+                .map(|e| e.file_name().to_string_lossy().to_string())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Şarkı adıyla arar. `is_stale`, daha yeni bir arama başladıysa `true` döner; yedek yola boşuna düşülmez.
+pub fn search_songs(
+    tools: &ToolPaths,
+    downloads_root: Option<&Path>,
+    raw_query: &str,
+    limit: usize,
+    is_stale: impl Fn() -> bool,
+) -> Result<Vec<SearchHit>, String> {
+    let query = clean_query(raw_query)?;
+    let limit = limit.clamp(1, MAX_SEARCH_RESULTS);
+    // Arama etkileşimli olduğundan süre sınırları indirmedekinden kısadır.
+    let agent = ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_secs(8))
+        .timeout_read(Duration::from_secs(15))
+        .build();
+    let found = match song_match::search(&agent, &query) {
+        Ok(cands) => cands
+            .iter()
+            .map(|c| (c.id.clone(), entry_from_cand(c)))
+            .collect(),
+        Err(_) if is_stale() => return Err("Arama iptal edildi".to_string()),
+        Err(_) => ytdlp_search(tools, &query, limit)?,
+    };
+
+    let playlists = downloads_root.map(playlist_dirs).unwrap_or_default();
+    let mut seen = HashSet::new();
+    Ok(found
+        .into_iter()
+        .filter(|(id, e)| is_video_id(id) && !e.title.is_empty() && seen.insert(id.clone()))
+        .take(limit)
+        .map(|(video_id, entry)| SearchHit {
+            exists: downloads_root.is_some_and(|r| is_downloaded(r, &playlists, &entry)),
+            video_id,
+            entry,
+        })
+        .collect())
+}
+
+// ============================================================================
 // İndirme ve dönüştürme motoru
 // ============================================================================
 
@@ -2228,6 +2444,7 @@ struct QueueJob {
 
 pub struct DownloadService {
     gen: Arc<AtomicU64>,
+    search_gen: Arc<AtomicU64>,
     updated_once: Arc<AtomicBool>,
     installing: Arc<AtomicBool>,
     tracker: Arc<ProcTracker>,
@@ -2238,6 +2455,7 @@ impl DownloadService {
     pub fn new() -> Self {
         Self {
             gen: Arc::new(AtomicU64::new(0)),
+            search_gen: Arc::new(AtomicU64::new(0)),
             updated_once: Arc::new(AtomicBool::new(false)),
             installing: Arc::new(AtomicBool::new(false)),
             tracker: Arc::new(ProcTracker::default()),
@@ -2452,6 +2670,26 @@ pub async fn dl_resolve(
     })
     .await
     .map_err(|e| format!("Çözümleme hatası: {e}"))?
+}
+
+#[tauri::command]
+pub async fn dl_search(
+    app: AppHandle,
+    service: State<'_, DownloadService>,
+    query: String,
+    limit: Option<usize>,
+) -> Result<Vec<SearchHit>, String> {
+    let tools = tools_for_app(&app);
+    let search_gen = Arc::clone(&service.search_gen);
+    let mine = search_gen.fetch_add(1, Ordering::SeqCst) + 1;
+    tauri::async_runtime::spawn_blocking(move || {
+        let root = crate::library::downloads_root(&app);
+        search_songs(&tools, root.as_deref(), &query, limit.unwrap_or(20), || {
+            search_gen.load(Ordering::SeqCst) != mine
+        })
+    })
+    .await
+    .map_err(|e| format!("Arama hatası: {e}"))?
 }
 
 #[tauri::command]
@@ -2730,6 +2968,128 @@ mod tests {
         assert_eq!(pl.entries[0].artist, "Artist One");
         assert_eq!(pl.entries[0].album, "My Album");
         assert_eq!(pl.entries[0].playlist.as_deref(), Some("My Album"));
+    }
+
+    #[test]
+    fn search_query_is_cleaned_and_limited() {
+        assert_eq!(clean_query("  daft\tpunk \r\n one\0more ").unwrap(), "daft punk one more");
+        assert_eq!(clean_query("Şebnem Ferah").unwrap(), "Şebnem Ferah");
+        assert!(clean_query(" \n\t ").is_err());
+        assert_eq!(clean_query(&"ş".repeat(500)).unwrap().chars().count(), MAX_QUERY_CHARS);
+    }
+
+    #[test]
+    fn search_text_never_becomes_ytdlp_option() {
+        for q in ["--exec calc", "-o x", "https://example.com/a", "ytsearch5:x"] {
+            let args = ytdlp_search_args(&clean_query(q).unwrap(), 7);
+            let sep = args.iter().position(|a| a == "--").unwrap();
+            assert_eq!(args.len(), sep + 2);
+            assert_eq!(args[sep + 1], format!("ytsearch7:{q}"));
+        }
+    }
+
+    #[test]
+    fn ytm_search_parser_reads_songs() {
+        let row = |id: &str, byline: Value| {
+            json!({"musicResponsiveListItemRenderer": {
+                "playlistItemData": {"videoId": id},
+                "thumbnail": {"musicThumbnailRenderer": {"thumbnail": {"thumbnails": [
+                    {"url": "https://img/60"}, {"url": "https://img/120"}]}}},
+                "flexColumns": [
+                    {"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": [{"text": "Şarkı"}]}}},
+                    {"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": byline}}}
+                ]}})
+        };
+        let link = |text: &str, page: &str| {
+            json!({"text": text, "navigationEndpoint": {"browseEndpoint": {
+                "browseEndpointContextSupportedConfigs": {"browseEndpointContextMusicConfig": {"pageType": page}}}}})
+        };
+        let j = json!({"contents": {"tabbedSearchResultsRenderer": {"tabs": [{"tabRenderer": {"content":
+            {"sectionListRenderer": {"contents": [{"musicShelfRenderer": {"contents": [
+                row("aaaaaaaaaaa", json!([
+                    link("Bir", "MUSIC_PAGE_TYPE_ARTIST"), {"text": " & "},
+                    link("İki", "MUSIC_PAGE_TYPE_ARTIST"), {"text": " • "},
+                    link("Albüm", "MUSIC_PAGE_TYPE_ALBUM"), {"text": " • "}, {"text": "3:45"}])),
+                row("bbbbbbbbbbb", json!([{"text": "Bağlantısız"}, {"text": " • "}, {"text": "1:02:03"}])),
+                row("", json!([]))
+            ]}}]}}}}]}}});
+
+        let c = song_match::parse_ytm_songs(&j, true);
+        assert_eq!(c.len(), 2);
+        let e = entry_from_cand(&c[0]);
+        assert_eq!((e.title.as_str(), e.artist.as_str(), e.album.as_str()), ("Şarkı", "Bir, İki", "Albüm"));
+        assert_eq!((e.duration_ms, e.cover.as_str()), (225_000, "https://img/120"));
+        assert_eq!(e.url.as_deref(), Some("https://music.youtube.com/watch?v=aaaaaaaaaaa"));
+        assert_eq!(entry_from_cand(&c[1]).artist, "Bağlantısız");
+        assert_eq!(c[1].dur, 3723);
+
+        // Eşleştirme yolu yalnızca bağlantılı sanatçıları görmeye devam eder.
+        assert!(song_match::parse_ytm_songs(&j, false)[1].artists.is_empty());
+        assert!(song_match::parse_ytm_songs(&json!({}), true).is_empty());
+    }
+
+    #[test]
+    fn ytdlp_search_parser_and_hit_shape() {
+        let j = json!({"entries": [
+            {"id": "ccccccccccc", "title": "Sanatçı - Parça (Official Video)", "uploader": "Kanal", "duration": 61.0,
+             "thumbnails": [{"url": "https://img/v"}]},
+            {"id": "ddddddddddd", "title": "Canlı yayın", "duration": null}
+        ]});
+        let mut v = parse_ytdlp_search(&j);
+        assert_eq!(v.len(), 1);
+        let (video_id, entry) = v.remove(0);
+        assert_eq!((entry.artist.as_str(), entry.title.as_str()), ("Sanatçı", "Parça"));
+
+        let hit = serde_json::to_value(SearchHit { entry, video_id, exists: true }).unwrap();
+        assert_eq!(hit["videoId"], "ccccccccccc");
+        assert_eq!(hit["durationMs"], 61_000);
+        assert_eq!(hit["url"], "https://www.youtube.com/watch?v=ccccccccccc");
+        assert_eq!(hit["exists"], true);
+        assert!(is_video_id("dQw4w9WgXcQ") && !is_video_id("UC123") && !is_video_id("aaaa aaaa&a"));
+    }
+
+    #[test]
+    fn search_marks_downloaded_tracks() {
+        let root = std::env::temp_dir().join(format!("viola_search_exists_{}", std::process::id()));
+        fs::create_dir_all(root.join("Liste")).unwrap();
+        fs::write(root.join("A - Kök.mp3"), b"x").unwrap();
+        fs::write(root.join("Liste").join("A - Listede.flac"), b"x").unwrap();
+        let entry = |title: &str| {
+            yt_entry_from_json(&json!({"title": title, "artist": "A"}), String::new(), None)
+        };
+        let dirs = playlist_dirs(&root);
+        let got: Vec<bool> = ["Kök", "Listede", "Yok"]
+            .iter()
+            .map(|t| is_downloaded(&root, &dirs, &entry(t)))
+            .collect();
+        let _ = fs::remove_dir_all(&root);
+        assert_eq!(got, [true, true, false]);
+    }
+
+    /// Gerçek ağ ile isim araması. `VIOLA_TOOLS_DIR` verilirse yt-dlp yedeği de denenir.
+    /// Çalıştırmak için: `cargo test real_song_search -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn real_song_search() {
+        let tools = ToolPaths::in_dir(std::env::var("VIOLA_TOOLS_DIR").unwrap_or_default().into());
+        for q in ["sezen aksu gülümse", "daft punk instant crush", "zxqwv 9f8e7d plkjh"] {
+            let hits = search_songs(&tools, None, q, 5, || false).expect("arama başarısız");
+            for h in &hits {
+                eprintln!("[{q}] {} - {} ({} ms) {:?} {}", h.entry.artist, h.entry.title,
+                    h.entry.duration_ms, h.entry.url, h.entry.cover);
+            }
+            if !q.starts_with("zx") {
+                assert_eq!(hits.len(), 5);
+                assert!(hits.iter().all(|h| !h.entry.artist.is_empty() && h.entry.duration_ms > 0));
+            }
+        }
+        if tools.yt_dlp.is_file() {
+            let v = ytdlp_search(&tools, "--exec gülümse", 3).expect("yt-dlp araması başarısız");
+            for (id, e) in &v {
+                eprintln!("[yt-dlp] {id} {} - {} ({} ms)", e.artist, e.title, e.duration_ms);
+            }
+            assert!(!v.is_empty());
+        }
     }
 
     /// Gerçek ağ + araç indirme + kısa telifsiz YouTube videosu ile uçtan uca entegrasyon testi.

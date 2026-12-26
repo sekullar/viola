@@ -66,6 +66,15 @@ public class ViolaSyncPlugin extends Plugin {
         notifyPeerPresence(presence);
     }
 
+    /** Bilgisayardan akan şarkı alınamadı (kod: remote/logic.ts peerErrorText). Arayüz kapalıysa sessiz kalır. */
+    static void notifyStreamError(String code) {
+        ViolaSyncPlugin p = instance;
+        if (p == null) return;
+        JSObject o = new JSObject();
+        o.put("error", code);
+        p.notifyListeners("pcStreamError", o);
+    }
+
     private static void notifyPeerPresence(JSONObject presence) {
         ViolaSyncPlugin p = instance;
         if (p == null) return;
@@ -85,6 +94,7 @@ public class ViolaSyncPlugin extends Plugin {
         j.put("positionMs", p.optLong("positionMs", 0L));
         j.put("durationMs", p.optLong("durationMs", 0L));
         j.put("receivedAt", p.optLong("receivedAt", 0L));
+        for (String k : new String[] { "v", "claim", "volume", "queue" }) if (p.has(k)) j.put(k, p.opt(k)); // v2 alanları
         return j;
     }
 
@@ -95,6 +105,8 @@ public class ViolaSyncPlugin extends Plugin {
     private static final int MAX_BODY = 6 * 1024 * 1024;
 
     private final ExecutorService io = Executors.newSingleThreadExecutor();
+    private final ExecutorService peerIo = Executors.newSingleThreadExecutor(); // komut sırası korunur
+    private final ExecutorService peerBulkIo = Executors.newSingleThreadExecutor();
     private final SecureRandom rng = new SecureRandom();
 
     /** Eşleşme bilgisi. */
@@ -366,7 +378,8 @@ public class ViolaSyncPlugin extends Plugin {
     @PluginMethod
     public void unpair(PluginCall call) {
         boolean pres = PhoneixBridge.isPresenceEnabled(getContext());
-        prefs().edit().clear().putBoolean(PhoneixBridge.PREF_PRESENCE_ENABLED, pres).apply();
+        boolean stream = PhoneixBridge.isPcStreamEnabled(getContext());
+        prefs().edit().clear().putBoolean(PhoneixBridge.PREF_PRESENCE_ENABLED, pres).putBoolean(PhoneixBridge.PREF_PC_STREAM, stream).apply();
         notifyPeerPresence(null);
         call.resolve();
     }
@@ -586,136 +599,44 @@ public class ViolaSyncPlugin extends Plugin {
         call.resolve(o);
     }
 
-    /** Karşı cihaza (bilgisayar) Phoneix köprüsü request ile oynatma komutu yollar. */
+    /** "Bilgisayardan akış" ayarı; `enabled` verilirse yazar. Kapatılınca akan şarkılar kuyruktan çıkar. */
     @PluginMethod
-    public void peerCommand(PluginCall call) {
-        final String action = call.getString("action", "");
-        final boolean hasValue = call.getData().has("value") && !call.getData().isNull("value");
-        final double value = hasValue ? call.getData().optDouble("value", Double.NaN) : Double.NaN;
-        io.execute(() -> {
-            JSObject o = new JSObject();
-            Context ctx = getContext();
-            if (!PhoneixBridge.isPhoneixTransport(ctx)) {
-                o.put("ok", false);
-                o.put("error", "notpaired");
-                call.resolve(o);
-                return;
-            }
-            if (!PhoneixBridge.isPresenceEnabled(ctx)) {
-                o.put("ok", false);
-                o.put("error", "disabled");
-                call.resolve(o);
-                return;
-            }
-            if (action == null || action.isEmpty()) {
-                o.put("ok", false);
-                o.put("error", "badaction");
-                call.resolve(o);
-                return;
-            }
-            try {
-                String token = PhoneixBridge.ensureToken(ctx);
-                if (token == null) {
-                    o.put("ok", false);
-                    o.put("error", "denied");
-                    call.resolve(o);
-                    return;
-                }
-                JSONObject req = new JSONObject().put("type", "cmd").put("action", action);
-                if (hasValue && !Double.isNaN(value)) req.put("value", value);
-                Bundle r = PhoneixBridge.request(ctx, token, req.toString(), 10_000L);
-                if (r == null) {
-                    o.put("ok", false);
-                    o.put("error", "unavailable");
-                    call.resolve(o);
-                    return;
-                }
-                if (!r.getBoolean("ok", false)) {
-                    o.put("ok", false);
-                    o.put("error", r.getString("error", "failed"));
-                    call.resolve(o);
-                    return;
-                }
-                JSONObject reply = new JSONObject(r.getString("data", "{}"));
-                o.put("ok", reply.optBoolean("ok", false));
-                String err = reply.optString("error", "");
-                if (!err.isEmpty()) o.put("error", err);
-            } catch (Exception e) {
-                o.put("ok", false);
-                o.put("error", "failed");
-            }
-            call.resolve(o);
-        });
+    public void pcStream(PluginCall call) {
+        Boolean on = call.getBoolean("enabled");
+        if (on != null) {
+            PhoneixBridge.setPcStreamEnabled(getContext(), on);
+            if (!on) PcPreloader.disable();
+        }
+        JSObject o = new JSObject();
+        o.put("enabled", PhoneixBridge.isPcStreamEnabled(getContext()));
+        call.resolve(o);
     }
 
-    /** Karşı cihazın (bilgisayar) çaldığı şarkıyı bu telefonda başlatır, başarılıysa bilgisayarı duraklatır. */
+    /**
+     * Bilgisayara `cmd` / `handoff` isteği yollar ve yanıtını (JSON metin) döndürür; içeriği JS oluşturur ve çözer.
+     * Büyük yanıtlar (kütüphane sayfaları) ayrı sırada bekler, kumanda komutlarını geciktirmez.
+     */
     @PluginMethod
-    public void handoffFromPeer(PluginCall call) {
-        final String givenKey = call.getString("trackKey");
-        final boolean hasPos = call.getData().has("positionMs") && !call.getData().isNull("positionMs");
-        final long givenPos = hasPos ? Math.max(0L, call.getData().optLong("positionMs", 0L)) : -1L;
-        final boolean play = Boolean.TRUE.equals(call.getBoolean("play", true));
-        io.execute(() -> {
+    public void peerRequest(PluginCall call) {
+        final String data = call.getString("data", "");
+        final long timeoutMs = Math.max(1000, Math.min(30_000, call.getInt("timeoutMs", 8000)));
+        final boolean bulk = Boolean.TRUE.equals(call.getBoolean("bulk", false));
+        (bulk ? peerBulkIo : peerIo).execute(() -> {
             JSObject o = new JSObject();
             Context ctx = getContext();
-            if (!PhoneixBridge.isPhoneixTransport(ctx)) {
-                o.put("ok", false);
-                o.put("error", "notpaired");
-                call.resolve(o);
-                return;
-            }
-            if (!PhoneixBridge.isPresenceEnabled(ctx)) {
-                o.put("ok", false);
-                o.put("error", "disabled");
-                call.resolve(o);
-                return;
-            }
-            try {
-                String key = givenKey;
-                long pos = givenPos;
-                if (key == null || key.isEmpty() || pos < 0L) {
-                    String raw = prefs().getString(PhoneixBridge.PREF_PEER_PRESENCE, null);
-                    if (raw == null || raw.isEmpty()) {
-                        o.put("ok", false);
-                        o.put("error", "notfound");
-                        call.resolve(o);
-                        return;
-                    }
-                    JSONObject p = new JSONObject(raw);
-                    if (p.optBoolean("idle", false)) {
-                        o.put("ok", false);
-                        o.put("error", "notfound");
-                        call.resolve(o);
-                        return;
-                    }
-                    if (key == null || key.isEmpty()) key = p.optString("trackKey", "");
-                    if (pos < 0L) {
-                        long basePos = Math.max(0L, p.optLong("positionMs", 0L));
-                        long dur = Math.max(0L, p.optLong("durationMs", 0L));
-                        long recvAt = p.optLong("receivedAt", 0L);
-                        long elapsed = p.optBoolean("playing", false) && recvAt > 0L
-                            ? Math.max(0L, System.currentTimeMillis() - recvAt) : 0L;
-                        pos = dur > 0L ? Math.min(dur, basePos + elapsed) : basePos + elapsed;
-                    }
-                }
-                JSONObject res = PhoneixReceiver.executeLocalHandoff(ctx, key, Math.max(0L, pos), play);
-                if (!res.optBoolean("ok", false)) {
-                    o.put("ok", false);
-                    o.put("error", res.optString("error", "failed"));
-                    call.resolve(o);
-                    return;
-                }
-                // Yerel oynatma başladı: karşı cihazı (bilgisayar) duraklat
+            String error = null;
+            if (!PhoneixBridge.isPhoneixTransport(ctx)) error = "notpaired";
+            else if (!PhoneixBridge.isPresenceEnabled(ctx)) error = "disabled";
+            else {
                 String token = PhoneixBridge.ensureToken(ctx);
-                if (token != null) {
-                    String pauseReq = new JSONObject().put("type", "cmd").put("action", "pause").toString();
-                    PhoneixBridge.request(ctx, token, pauseReq, 8_000L);
-                }
-                o.put("ok", true);
-            } catch (Exception e) {
-                o.put("ok", false);
-                o.put("error", "failed");
+                Bundle r = token == null ? null : PhoneixBridge.request(ctx, token, data, timeoutMs);
+                if (token == null) error = "denied";
+                else if (r == null) error = "unavailable";
+                else if (!r.getBoolean("ok", false)) error = r.getString("error", "failed");
+                else o.put("data", r.getString("data", "{}"));
             }
+            o.put("ok", error == null);
+            if (error != null) o.put("error", error);
             call.resolve(o);
         });
     }

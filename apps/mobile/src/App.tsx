@@ -1,9 +1,9 @@
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { BrowserRouter, Navigate, Route, Routes, useLocation, useNavigate } from "react-router-dom";
-import { DownloadIcon, HomeIcon, ListIcon, MiniPlayer, PlayerSheet, PlusIcon, TabBar, type Tab } from "@viola/ui";
+import { DeviceBadge, DeviceSwitch, DownloadIcon, HomeIcon, ListIcon, MiniPlayer, PlayerSheet, PlusIcon, TabBar, type Tab } from "@viola/ui";
 import { QueueSheet } from "./components/QueueSheet";
 import { GlobalPairDialog } from "./components/PairDialog";
-import { PeerStrip } from "./components/PeerStrip";
+import { OUTPUTS, PeerControls } from "./components/PeerControls";
 import { SendToPcSheet } from "./components/SendToPcSheet";
 import { BackFace } from "./components/LyricsPanel";
 import { AodScreen } from "./components/AodScreen";
@@ -14,7 +14,9 @@ import { Playlist } from "./screens/Playlist";
 import { Playlists } from "./screens/Playlists";
 import { SettingsProvider } from "./settings";
 import { formatTime, PlayerProvider, usePlayer, usePlayerPosition } from "./player/PlayerProvider";
+import { selectOutput, useRemote } from "./player/remote/store";
 import { ViolaDiscover } from "./player/discover";
+import { isEphemeral } from "./player/ephemeral";
 
 const tabs: Tab[] = [
   { path: "/home", label: "Ana Sayfa", icon: HomeIcon },
@@ -50,24 +52,29 @@ function preloadScreens() {
 function usePlaying() {
   const p = usePlayer();
   const position = usePlayerPosition();
-  if (!p.now) return null;
+  const { online, output } = useRemote();
+  // Bilgisayar seçiliyken orada bir şey çalmıyorsa da oynatıcı durur: çıkış geri değiştirilebilsin, şarkı seçilebilsin.
+  const now = p.now ?? (p.onPeer ? { title: "Bilgisayar hazır", artist: "Çalmak için bir şarkıya dokun", playing: false } : null);
+  if (!now) return null;
   const progress = p.durationMs > 0 ? Math.min(1, position / p.durationMs) : 0;
-  return { p, position, track: { ...p.now, progress } };
+  return { p, position, online, output, track: { ...now, progress } };
 }
 
 function MiniLayer({ onOpen }: { onOpen: () => void }) {
   const playing = usePlaying();
   if (!playing) return null;
-  const { p, track } = playing;
-  const liked = p.current ? p.isLiked(p.current) : false;
+  const { p, track, online, output } = playing;
+  const savable = p.current && !isEphemeral(p.current) ? p.current : null; // akış şarkısı beğenilere ve listelere yazılmaz
+  const liked = savable ? p.isLiked(savable) : false;
   return (
     <MiniPlayer
       track={track}
       cover={p.cover}
       liked={liked}
-      onLike={() => p.current && p.toggleLike(p.current)}
+      onLike={savable ? () => p.toggleLike(savable) : undefined}
       onOpen={onOpen}
-      onToggle={p.toggle}
+      onToggle={p.current ? p.toggle : onOpen}
+      device={online && <DeviceBadge options={OUTPUTS} value={output} />}
     />
   );
 }
@@ -78,8 +85,9 @@ function SheetLayer({ open, onClose, onQueue, onAod }: SheetProps) {
   const playing = usePlaying();
   const menu = useTrackMenu();
   if (!playing) return null;
-  const { p, position, track } = playing;
-  const liked = p.current ? p.isLiked(p.current) : false;
+  const { p, position, track, online, output } = playing;
+  const savable = p.current && !isEphemeral(p.current) ? p.current : null; // akış şarkısı beğenilere ve listelere yazılmaz
+  const liked = savable ? p.isLiked(savable) : false;
   return (
     <PlayerSheet
       open={open}
@@ -101,10 +109,13 @@ function SheetLayer({ open, onClose, onQueue, onAod }: SheetProps) {
       sleepAt={p.sleepAt}
       onSleep={p.setSleep}
       liked={liked}
-      onLike={() => p.current && p.toggleLike(p.current)}
+      onLike={savable ? () => p.toggleLike(savable) : undefined}
       onQueue={onQueue}
       onAod={onAod}
-      onAddToList={() => p.current && menu.open(p.current, { startView: "lists" })}
+      onAddToList={() => (savable ? menu.open(savable, { startView: "lists" }) : p.current && menu.toast("Bilgisayardan akan şarkı listeye eklenemez"))}
+      remote={p.onPeer}
+      devices={online && <DeviceSwitch options={OUTPUTS} value={output} onChange={selectOutput} className="w-[264px]" />}
+      footer={online && <PeerControls />}
       backFace={<BackFace tint={p.tint} title={track.title} artist={track.artist} durationMs={p.durationMs} />}
       onClose={onClose}
       onToggle={p.toggle}
@@ -117,7 +128,7 @@ function SheetLayer({ open, onClose, onQueue, onAod }: SheetProps) {
 function Shell() {
   const navigate = useNavigate();
   const { pathname } = useLocation();
-  const { now } = usePlayer();
+  const { now, onPeer } = usePlayer();
   useEffect(preloadScreens, []);
 
   // Widget / Hızlı Ayarlar kutucuğu: açılışta ve uygulama öne gelince istenen ekrana git.
@@ -138,7 +149,7 @@ function Shell() {
   aodRef.current = aodOpen;
 
   // Oynatıcı açıkken şarkı kalmazsa (kuyruk boşaldı) sheet kendiliğinden kapalı sayılır.
-  const sheetOpen = playerOpen && now !== null;
+  const sheetOpen = playerOpen && (now !== null || onPeer);
 
   // Geri tuşu / geri hareketi oynatıcıyı kapatsın (uygulamadan çıkmasın): açılırken bir geçmiş girdisi eklenir.
   useEffect(() => {
@@ -194,7 +205,6 @@ function Shell() {
             </Suspense>
           </div>
         </main>
-        {!isWrapped && <PeerStrip />}
         {!isWrapped && <MiniLayer onOpen={() => setPlayerOpen(true)} />}
         {!isWrapped && <TabBar tabs={tabs} active={pathname} onSelect={navigate} />}
       </div>

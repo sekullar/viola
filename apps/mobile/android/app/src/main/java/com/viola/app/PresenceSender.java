@@ -1,7 +1,12 @@
 package com.viola.app;
 
+import android.content.BroadcastReceiver;
 import android.content.ComponentName;
 import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
+import android.media.AudioManager;
+import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
@@ -22,18 +27,22 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 /**
  * Arka planda çalışan oynatma durumu göndericisi (PRESENCE_SPEC.md).
  * PlaybackService'teki ExoPlayer olaylarını dinler; yalnız transport="phoneix" ve ayar açıkken
  * Phoneix App Bridge (send) ile bilgisayara durum bildirir.
+ * v2: sıradaki şarkılar, ses düzeyi ve çalma kimliği (PlaybackClaim) de bildirilir.
  * Kurallar: değişimde ve çalarken 10 sn'de bir, en çok 1 mesaj/sn, hata sonrası 60 sn bekleme, servis kapanırken idle:true.
  */
 final class PresenceSender {
     private static final long MIN_INTERVAL_MS = 1000L;
     private static final long HEARTBEAT_MS = 10_000L;
     private static final long BACKOFF_MS = 60_000L;
+    private static final int VERSION = 2;
+    static final int QUEUE_MAX = 20;
 
     private static volatile PresenceSender active;
 
@@ -53,6 +62,9 @@ final class PresenceSender {
     private String lastTrackKey = "";
     private long lastPosMs;
     private long lastDurMs;
+    private String lastQueue = "";
+    private double lastVolume = -1;
+    private long silentSince; // çalma isteğinin kapandığı an (elapsedRealtime)
 
     private boolean pendingForce;
     private final Runnable sendTask = () -> {
@@ -86,6 +98,8 @@ final class PresenceSender {
 
         @Override
         public void onPlayWhenReadyChanged(boolean playWhenReady, int reason) {
+            if (playWhenReady) PlaybackClaim.begin(app, SystemClock.elapsedRealtime() - silentSince);
+            else silentSince = SystemClock.elapsedRealtime();
             schedule(false);
         }
 
@@ -108,11 +122,24 @@ final class PresenceSender {
 
         @Override
         public void onTimelineChanged(Timeline timeline, int reason) {
-            if (timeline.isEmpty()) schedule(false);
+            if (reason == Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED) schedule(false); // kuyruk değişti
+        }
+
+        @Override
+        public void onShuffleModeEnabledChanged(boolean shuffleModeEnabled) {
+            schedule(false);
         }
 
         @Override
         public void onMediaMetadataChanged(MediaMetadata mediaMetadata) {
+            schedule(false);
+        }
+    };
+
+    /** Telefonun ses tuşları: ses çubuğu bilgisayarda da güncellensin. */
+    private final BroadcastReceiver volumeReceiver = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context c, Intent i) {
             schedule(false);
         }
     };
@@ -122,6 +149,8 @@ final class PresenceSender {
         this.player = player;
         active = this;
         player.addListener(listener);
+        ContextCompat.registerReceiver(
+            app, volumeReceiver, new IntentFilter("android.media.VOLUME_CHANGED_ACTION"), ContextCompat.RECEIVER_NOT_EXPORTED);
         resetHeartbeat(player.isPlaying());
         // Açılış durumu (kuyruk varsa bildirir; boşsa sessiz başlar)
         main.post(() -> {
@@ -134,6 +163,41 @@ final class PresenceSender {
         String a = artist == null ? "" : artist;
         String t = title == null ? "" : title;
         return (a + "\u0001" + t).toLowerCase(Locale.ROOT);
+    }
+
+    /** Müzik sesi 0..1; okunamazsa -1. */
+    static double mediaVolume(Context ctx) {
+        AudioManager am = (AudioManager) ctx.getSystemService(Context.AUDIO_SERVICE);
+        if (am == null) return -1;
+        int max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
+        int min = Build.VERSION.SDK_INT >= 28 ? am.getStreamMinVolume(AudioManager.STREAM_MUSIC) : 0;
+        if (max <= min) return -1;
+        return Math.round(100.0 * (am.getStreamVolume(AudioManager.STREAM_MUSIC) - min) / (max - min)) / 100.0;
+    }
+
+    /** Bilgisayar daha yeni bir kimlikle çalmaya başladı: telefon çalıyorsa susar (aynı anda iki yerde çalmasın). */
+    static void yieldTo(Context ctx, long peerClaim) {
+        PresenceSender s = active;
+        if (s == null || s.released) return;
+        s.main.post(() -> {
+            if (!s.released && s.player.getPlayWhenReady() && PlaybackClaim.mustYield(ctx, peerClaim)) s.player.pause();
+        });
+    }
+
+    /** Sıradaki şarkılar, gerçek çalma sırasıyla (karıştırma dahil). */
+    private JSONArray upcoming() throws Exception {
+        JSONArray out = new JSONArray();
+        Timeline t = player.getCurrentTimeline();
+        int i = player.getCurrentMediaItemIndex();
+        while (out.length() < QUEUE_MAX && !t.isEmpty()) {
+            i = t.getNextWindowIndex(i, Player.REPEAT_MODE_OFF, player.getShuffleModeEnabled());
+            if (i == C.INDEX_UNSET) break;
+            MediaMetadata md = player.getMediaItemAt(i).mediaMetadata;
+            String title = md.title == null ? "" : md.title.toString();
+            String artist = md.artist == null ? "" : md.artist.toString();
+            out.put(new JSONObject().put("title", title).put("artist", artist).put("key", trackKey(artist, title)));
+        }
+        return out;
     }
 
     /** Uzaktan komut, devam ettirme, eşleşme ya da ayar açıldığında mevcut durumu hemen yollar. */
@@ -221,6 +285,8 @@ final class PresenceSender {
         String key = "";
         long posMs = 0L;
         long durMs = 0L;
+        double volume = mediaVolume(app);
+        JSONArray queue = new JSONArray();
 
         if (!idle) {
             playing = player.isPlaying()
@@ -233,12 +299,19 @@ final class PresenceSender {
             key = trackKey(artist, title);
             posMs = Math.max(0L, player.getCurrentPosition());
             long d = player.getDuration();
-            durMs = (d == C.TIME_UNSET || d < 0) ? 0L : d;
+            PcStreams.Entry pc = PcStreams.get(item.mediaId);
+            durMs = pc != null && pc.durationMs > 0 ? pc.durationMs : (d == C.TIME_UNSET || d < 0) ? 0L : d;
+            try {
+                queue = upcoming();
+            } catch (Exception ignored) {
+                // kuyruk yalnız ek bilgi; durum yine yollanır
+            }
         }
+        String queueText = queue.toString();
 
         // Aynı durumu art arda yollama (heartbeat veya zorunlu gönderim değilse)
         if (!force && !isHeartbeat && hasSent && idle == lastIdle && playing == lastPlaying
-            && key.equals(lastTrackKey) && durMs == lastDurMs) {
+            && key.equals(lastTrackKey) && durMs == lastDurMs && queueText.equals(lastQueue) && volume == lastVolume) {
             if (idle) return;
             if (!playing && Math.abs(posMs - lastPosMs) < 1000L) return;
             if (playing) {
@@ -251,8 +324,12 @@ final class PresenceSender {
         try {
             JSONObject o = new JSONObject();
             o.put("type", "presence");
+            o.put("v", VERSION);
             o.put("idle", idle);
+            o.put("claim", PlaybackClaim.mine(app));
+            if (volume >= 0) o.put("volume", volume);
             if (!idle) {
+                o.put("queue", queue);
                 o.put("playing", playing);
                 o.put("title", title);
                 o.put("artist", artist);
@@ -273,6 +350,8 @@ final class PresenceSender {
         lastTrackKey = key;
         lastPosMs = posMs;
         lastDurMs = durMs;
+        lastQueue = queueText;
+        lastVolume = volume;
 
         dispatch(json);
     }
@@ -303,6 +382,7 @@ final class PresenceSender {
         released = true;
         if (active == this) active = null;
         player.removeListener(listener);
+        app.unregisterReceiver(volumeReceiver);
         main.removeCallbacks(sendTask);
         main.removeCallbacks(heartbeatTask);
         if (canSend()) {

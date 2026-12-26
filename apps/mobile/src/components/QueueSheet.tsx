@@ -6,7 +6,7 @@ import { TrackArt } from "./TrackArt";
 
 /** Sıradakiler: çalma kuyruğunu gösterir; şarkıya dokununca ona atlar, tutamaçtan sürüklenip sıralanır, çarpı ile kuyruktan çıkar. */
 export function QueueSheet({ open, onClose }: { open: boolean; onClose: () => void }) {
-  const { getQueue, skipTo, moveInQueue, removeFromQueue, current } = usePlayer();
+  const { getQueue, skipTo, moveInQueue, removeFromQueue, current, onPeer } = usePlayer();
   const [items, setItems] = useState<{ tracks: LocalTrack[]; index: number } | null>(null);
 
   const load = useCallback(() => {
@@ -34,7 +34,10 @@ export function QueueSheet({ open, onClose }: { open: boolean; onClose: () => vo
         <button aria-label="Kapat" onClick={onClose} className="viola-press -ml-1 p-2 text-viola-muted">
           <ChevronDownIcon width={28} height={28} />
         </button>
-        <h2 className="font-display text-2xl font-bold tracking-tight">Sıradakiler</h2>
+        <div>
+          <h2 className="font-display text-2xl font-bold tracking-tight">Sıradakiler</h2>
+          {onPeer && <p className="text-xs text-[#cf7bdc]">Bilgisayarda</p>}
+        </div>
         {items && <span className="ml-auto pr-2 text-sm text-viola-dim">{Math.max(0, items.tracks.length - items.index)} şarkı</span>}
       </header>
 
@@ -75,7 +78,8 @@ export function QueueSheet({ open, onClose }: { open: boolean; onClose: () => vo
                   <p className="truncate text-xs text-viola-muted">{t.artist}</p>
                 </div>
               </button>
-              <div
+              {/* Bilgisayarın kuyruğu buradan yalnız atlanarak gezilir; düzenleme o cihazda yapılır. */}
+              {!onPeer && <div
                 aria-label="Sırayı değiştirmek için sürükle"
                 role="button"
                 className="flex h-10 w-9 shrink-0 touch-none items-center justify-center text-viola-muted"
@@ -110,15 +114,15 @@ export function QueueSheet({ open, onClose }: { open: boolean; onClose: () => vo
                   <circle cx="9" cy="12" r="1.6" /><circle cx="15" cy="12" r="1.6" />
                   <circle cx="9" cy="18" r="1.6" /><circle cx="15" cy="18" r="1.6" />
                 </svg>
-              </div>
-              <button
+              </div>}
+              {!onPeer && <button
                 aria-label="Kuyruktan çıkar"
                 disabled={active}
                 onClick={() => mutate(removeFromQueue(i))}
                 className="viola-press p-2 text-viola-muted disabled:opacity-25"
               >
                 <CloseIcon width={18} height={18} />
-              </button>
+              </button>}
             </li>
           );
         })}

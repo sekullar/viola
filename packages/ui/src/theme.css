@@ -223,9 +223,22 @@ body,
 
 /* Oynatıcıda şarkı değişimi: kapak çapraz geçer, başlık hafifçe yukarı kayarak belirir. */
 @keyframes viola-fade-in { from { opacity: 0; } to { opacity: 1; } }
-@keyframes viola-text-in { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
 .viola-fade-in { animation: viola-fade-in 700ms var(--ease-sheet-close) both; }
-.viola-text-in { animation: viola-text-in 520ms var(--ease-out-strong) both; }
 @media (prefers-reduced-motion: reduce) {
-  .viola-fade-in, .viola-text-in { animation: none; }
+  .viola-fade-in { animation: none; }
+}
+
+/* Tek oynatıcı: çıkış cihazı ve şarkı geçişleri (yalnız transform + opacity, yaylanan eğri). Süreler Swap.tsx ile aynı. */
+@keyframes viola-swap-in { from { opacity: 0; transform: translateY(12px) scale(0.97); } to { opacity: 1; transform: none; } }
+@keyframes viola-swap-out { from { opacity: 1; transform: none; } to { opacity: 0; transform: translateY(-12px) scale(0.97); } }
+@keyframes viola-swap-cover-in { from { opacity: 0; } to { opacity: 1; } }
+@keyframes viola-swap-cover-out { from { opacity: 1; } to { opacity: 0; } }
+.viola-swap-in { animation: viola-swap-in 560ms var(--ease-spring) both; }
+.viola-swap-out { animation: viola-swap-out 560ms var(--ease-spring) both; }
+.viola-swap-cover-in { animation: viola-swap-cover-in 560ms var(--ease-spring) both; }
+.viola-swap-cover-out { animation: viola-swap-cover-out 560ms var(--ease-spring) both; }
+.viola-device-pill { transition: transform 620ms var(--ease-spring); will-change: transform; }
+@media (prefers-reduced-motion: reduce) {
+  .viola-swap-in, .viola-swap-out, .viola-swap-cover-in, .viola-swap-cover-out { animation-duration: 1ms; }
+  .viola-device-pill { transition: none; }
 }

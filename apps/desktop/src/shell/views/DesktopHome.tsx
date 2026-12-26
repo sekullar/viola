@@ -1,11 +1,14 @@
 import { useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { HeartIcon, ListIcon, PlayIcon, ShuffleIcon } from "@viola/ui";
+import { DotsVerticalIcon, HeartIcon, ListIcon, PlayIcon, ShuffleIcon } from "@viola/ui";
 import { formatTime, usePlayer } from "../../../../mobile/src/player/PlayerProvider";
 import { useHomeData } from "../../../../mobile/src/player/stats";
 import { coverSrc, loadCovers, repairCovers } from "../../../../mobile/src/player/lists";
 import { LIKED_NAME, useUserCovers } from "../../../../mobile/src/player/userData";
+import { StreamBadge } from "../../../../mobile/src/components/StreamBadge";
+import { usePeerHas } from "../../../../mobile/src/player/remote/store";
 import { TrackArt } from "../../../../mobile/src/components/TrackArt";
+import { useTrackMenu } from "../../../../mobile/src/components/TrackMenu";
 import { EqBars } from "../components/EqBars";
 import { ViolaMark } from "../icons";
 
@@ -21,6 +24,8 @@ function shuffled<T>(arr: T[]): T[] {
 export function DesktopHome() {
   const navigate = useNavigate();
   const { library, playlists, current, playing, playList, playTrack, toggle } = usePlayer();
+  const menu = useTrackMenu();
+  const peerHas = usePeerHas();
   const data = useHomeData();
   const [covers, setCovers] = useState(loadCovers);
   const userCovers = useUserCovers();
@@ -254,14 +259,22 @@ export function DesktopHome() {
           <div className="grid grid-cols-1 gap-1 md:grid-cols-2">
             {libraryPreview.map((track, idx) => {
               const active = current?.id === track.id;
+              const streamed = peerHas !== null && !peerHas(track);
               return (
-                <button
+                <div
                   key={track.id}
-                  type="button"
-                  onClick={() => (active ? toggle() : playTrack(idx))}
-                  className={`viola-press group flex items-center gap-3 rounded-lg px-2.5 py-2 text-left transition-colors ${
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    menu.open(track);
+                  }}
+                  className={`group flex items-center gap-1 rounded-lg px-2.5 py-2 transition-colors ${
                     active ? "bg-white/[0.06]" : "hover:bg-white/[0.04]"
                   }`}
+                >
+                <button
+                  type="button"
+                  onClick={() => (active ? toggle() : playTrack(idx))}
+                  className="viola-press flex min-w-0 flex-1 items-center gap-3 text-left"
                 >
                   <TrackArt uri={track.uri} className="h-10 w-10 rounded-md" />
                   <div className="min-w-0 flex-1">
@@ -272,13 +285,25 @@ export function DesktopHome() {
                     >
                       {track.title}
                     </p>
-                    <p className="truncate text-[12px] text-[#8c8a96]">{track.artist}</p>
+                    <p className="flex min-w-0 items-center gap-1.5 text-[12px] text-[#8c8a96]">
+                      <span className="truncate">{track.artist}</span>
+                      {streamed && <StreamBadge />}
+                    </p>
                   </div>
                   <span className="viola-tabular text-[12px] text-[#72717b]">
                     {formatTime(track.durationMs)}
                   </span>
                   {active && <EqBars playing={playing} className="shrink-0" />}
                 </button>
+                  <button
+                    type="button"
+                    aria-label={`${track.title} için menü`}
+                    onClick={() => menu.open(track)}
+                    className="viola-press flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-[#8c8a96] opacity-0 transition-opacity hover:bg-white/[0.07] hover:text-white focus:opacity-100 group-hover:opacity-100"
+                  >
+                    <DotsVerticalIcon width={15} height={15} />
+                  </button>
+                </div>
               );
             })}
           </div>

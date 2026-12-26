@@ -6,19 +6,8 @@ import { applyRemoteSnapshot, getSyncSnapshot, onLocalChange } from "./userData"
  * Telefon ↔ bilgisayar eşitleme istemcisi (SYNC_PROTOCOL.md). Ağ ve şifreleme Android tarafında (ViolaSyncPlugin),
  * birleştirme mantığı burada (userData / sync/merge.ts). Bağlantıyı her zaman telefon başlatır.
  */
-export type RawPeerPresence = {
-  device?: "phone" | "pc";
-  idle: boolean;
-  playing: boolean;
-  title: string;
-  artist: string;
-  trackKey: string;
-  positionMs: number;
-  durationMs: number;
-  receivedAt: number;
-};
-
-export type PeerAction = "toggle" | "play" | "pause" | "next" | "previous" | "seek" | "volume";
+/** Bilgisayarın son durum mesajı (alanlar PRESENCE_SPEC.md; çözümleme player/remote/logic.ts) + alındığı an. */
+export type RawPeerPresence = Record<string, unknown> & { receivedAt: number };
 
 interface ViolaSyncPlugin {
   getStatus(): Promise<{ paired: boolean; transport?: "lan" | "phoneix" | ""; pcName?: string; port?: number; hosts?: string[]; lastSyncAt: number; lastError: string }>;
@@ -36,8 +25,12 @@ interface ViolaSyncPlugin {
   filesCancel(): Promise<{ ok: boolean }>;
   presenceGet(): Promise<{ enabled: boolean; transport?: "lan" | "phoneix" | ""; presence: RawPeerPresence | null }>;
   setPresenceEnabled(opts: { enabled: boolean }): Promise<{ enabled: boolean }>;
-  peerCommand(opts: { action: PeerAction; value?: number }): Promise<{ ok: boolean; error?: string }>;
-  handoffFromPeer(opts?: { trackKey?: string; positionMs?: number; play?: boolean }): Promise<{ ok: boolean; error?: string }>;
+  /** "Bilgisayardan akış" ayarı; `enabled` verilmezse yalnız okur. */
+  pcStream(opts?: { enabled?: boolean }): Promise<{ enabled: boolean }>;
+  /** Çalan akış şarkısı bilgisayardan alınamadı. */
+  addListener(event: "pcStreamError", cb: (e: { error: string }) => void): Promise<{ remove: () => Promise<void> }>;
+  /** `cmd` / `handoff` isteğini (JSON metin) yollar ve yanıtı bekler. bulk: büyük yanıt; kumanda komutlarını bekletmez. */
+  peerRequest(opts: { data: string; timeoutMs: number; bulk: boolean }): Promise<{ ok: boolean; data?: string; error?: string }>;
 }
 /** Bilgisayara müzik aktarımının durumu (Phoneix yürütür). none: etkin aktarım yok. */
 export type FileTransferStatus = {

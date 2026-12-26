@@ -1,4 +1,5 @@
 import { registerPlugin, type PluginListenerHandle } from "@capacitor/core";
+import type { PcTrackInfo } from "./ephemeral";
 
 /** Cihazdaki bir şarkı (MediaStore). Gerçek veri modeli packages/api-spec'e taşınınca buradan kalkacak. */
 export type LocalTrack = {
@@ -30,6 +31,8 @@ export type PlayerState = {
   speed: number;
   /** Uyku zamanlayıcısının bitişi (epoch ms); 0 = kapalı. */
   sleepAt: number;
+  /** Çalan şarkı bilgisayardan akıyorsa bilgisi (yalnız telefon). */
+  pc?: PcTrackInfo;
 };
 
 /** Ses analizi paketi: 32 log bant (0..1), ses şiddeti, stereo genişliği, vuruş bayrağı. */
@@ -54,7 +57,8 @@ export interface ViolaPlayerPlugin {
   setRepeat(opts: { mode: RepeatMode }): Promise<void>;
   setSpeed(opts: { speed: number }): Promise<void>;
   setSleep(opts: { minutes: number }): Promise<void>;
-  getQueue(): Promise<{ ids: string[]; index: number }>;
+  /** pc: kuyruktaki, bilgisayardan akan şarkılar (yalnız telefon). */
+  getQueue(): Promise<{ ids: string[]; index: number; pc?: PcTrackInfo[] }>;
   skipTo(opts: { index: number }): Promise<void>;
   moveItem(opts: { from: number; to: number }): Promise<void>;
   removeItem(opts: { index: number }): Promise<void>;

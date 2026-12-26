@@ -3,14 +3,10 @@ import { useNavigate } from "react-router-dom";
 import { CloseIcon, ListIcon, SearchIcon } from "@viola/ui";
 import { usePlayer } from "../../../../mobile/src/player/PlayerProvider";
 import { TrackArt } from "../../../../mobile/src/components/TrackArt";
+import { foldText as fold, keyOf } from "../../../../mobile/src/player/remote/logic";
+import { ensurePeerLibrary, useRemote } from "../../../../mobile/src/player/remote/store";
+import { PhoneTracks } from "../components/PhoneTracks";
 import { TrackTable } from "../components/TrackTable";
-
-const fold = (s: string) =>
-  s
-    .toLocaleLowerCase("tr")
-    .replace(/ı/g, "i")
-    .normalize("NFD")
-    .replace(/[\u0300-\u036f]/g, "");
 
 export function DesktopSearch({ focusNonce }: { focusNonce: number }) {
   const navigate = useNavigate();
@@ -39,6 +35,26 @@ export function DesktopSearch({ focusNonce }: { focusNonce: number }) {
             .slice(0, 120),
     [index, words],
   );
+
+  // Telefon bağlıyken onun kütüphanesinde de aranır; liste bir kez alınır, sonra yalnız değişti mi diye sorulur.
+  const { online, library: phone } = useRemote();
+  useEffect(() => {
+    if (online) void ensurePeerLibrary();
+  }, [online, focusNonce]);
+  const phoneIndex = useMemo(() => phone.tracks.map((t) => ({ t, key: fold(`${t.title} ${t.artist}`) })), [phone.tracks]);
+  const phoneSongs = useMemo(
+    () =>
+      !online || words.length === 0
+        ? []
+        : phoneIndex
+            .filter(({ key }) => words.every((w) => key.includes(w)))
+            .map(({ t }) => t)
+            .slice(0, 60),
+    [online, phoneIndex, words],
+  );
+  const localArt = useMemo(() => new Map(library.map((t) => [keyOf(t), t.uri])), [library]);
+  const phoneNote =
+    phone.status === "loading" ? "Telefonun şarkı listesi alınıyor…" : phone.status === "outdated" ? "Karşı cihaz güncel değil: telefondaki Viola'yı güncelle" : "";
 
   const lists = useMemo(
     () =>
@@ -115,7 +131,7 @@ export function DesktopSearch({ focusNonce }: { focusNonce: number }) {
             </div>
           </section>
         )
-      ) : songs.length === 0 && lists.length === 0 ? (
+      ) : songs.length === 0 && lists.length === 0 && phoneSongs.length === 0 && !(online && phoneNote) ? (
         <p className="py-12 text-center text-[14px] text-[#7e7d87]">Sonuç bulunamadı</p>
       ) : (
         <div className="flex flex-col gap-8">
@@ -155,6 +171,17 @@ export function DesktopSearch({ focusNonce }: { focusNonce: number }) {
                 Şarkılar
               </h2>
               <TrackTable tracks={songs} onPlay={(i) => playList(songs, i)} />
+            </section>
+          )}
+
+          {online && (phoneSongs.length > 0 || phoneNote) && (
+            <section>
+              <h2 className="mb-3 font-display text-[16px] font-semibold text-viola-text">Telefondaki şarkılar</h2>
+              {phoneNote && phoneSongs.length === 0 ? (
+                <p className="text-[13px] text-[#7e7d87]">{phoneNote}</p>
+              ) : (
+                <PhoneTracks tracks={phoneSongs} artOf={(key) => localArt.get(key)} />
+              )}
             </section>
           )}
         </div>

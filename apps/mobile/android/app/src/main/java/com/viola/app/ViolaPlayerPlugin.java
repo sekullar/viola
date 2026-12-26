@@ -127,7 +127,9 @@ public class ViolaPlayerPlugin extends Plugin {
         MediaItem m = c.getCurrentMediaItem();
         s.put("playing", c.isPlaying());
         s.put("positionMs", Math.max(0, c.getCurrentPosition()));
-        s.put("durationMs", d == C.TIME_UNSET ? 0 : d);
+        PcStreams.Entry pc = m == null ? null : PcStreams.get(m.mediaId);
+        if (pc != null) s.put("pc", pcInfo(pc));
+        s.put("durationMs", pc != null && pc.durationMs > 0 ? pc.durationMs : d == C.TIME_UNSET ? 0 : d);
         s.put("index", c.getCurrentMediaItemIndex());
         s.put("mediaId", m == null ? "" : m.mediaId);
         s.put("hasQueue", c.getMediaItemCount() > 0);
@@ -136,6 +138,16 @@ public class ViolaPlayerPlugin extends Plugin {
         s.put("speed", c.getPlaybackParameters().speed);
         s.put("sleepAt", sleepAt);
         return s;
+    }
+
+    /** Bilgisayardan akan şarkının künyesi: kütüphanede olmadığı için arayüz adını ve süresini buradan öğrenir. */
+    private static JSObject pcInfo(PcStreams.Entry e) {
+        JSObject o = new JSObject();
+        o.put("id", e.id);
+        o.put("title", e.title);
+        o.put("artist", e.artist);
+        o.put("durationMs", e.durationMs);
+        return o;
     }
 
     private void emitState() {
@@ -224,21 +236,16 @@ public class ViolaPlayerPlugin extends Plugin {
     }
 
     // ---- Oynatma ----
-    /**
-     * Cihazlar arası devam ettirme (handoff) için yerel MediaStore kütüphanesinde trackKey eşleşmesini arar.
-     * Tarama ve sıralama mantığı scanLocal ile aynıdır; bulunursa eşleşen şarkının çevresinden kuyruk dilimi döner.
-     */
-    static List<MediaItem> findHandoffQueue(Context ctx, String targetKey, int[] outIndex) {
-        if (targetKey == null || targetKey.isEmpty()) return null;
+    /** Telefondaki şarkılar (id, title, artist, album, durationMs, uri); süzme ve sıralama scanLocal ile aynıdır. İzin yoksa null. */
+    static List<JSONObject> scanRows(Context ctx) {
         String perm = Build.VERSION.SDK_INT >= 33 ? Manifest.permission.READ_MEDIA_AUDIO : Manifest.permission.READ_EXTERNAL_STORAGE;
         if (ContextCompat.checkSelfPermission(ctx, perm) != android.content.pm.PackageManager.PERMISSION_GRANTED) return null;
 
-        String want = targetKey.toLowerCase(Locale.ROOT);
         List<JSONObject> rows = new ArrayList<>();
         Uri base = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI;
         String[] cols = {
             MediaStore.Audio.Media._ID, MediaStore.Audio.Media.TITLE, MediaStore.Audio.Media.ARTIST,
-            MediaStore.Audio.Media.ALBUM, MediaStore.Audio.Media.DISPLAY_NAME
+            MediaStore.Audio.Media.ALBUM, MediaStore.Audio.Media.DISPLAY_NAME, MediaStore.Audio.Media.DURATION
         };
         String sel = MediaStore.Audio.Media.IS_MUSIC + " != 0 AND " + MediaStore.Audio.Media.DURATION + " >= 30000";
         if (Build.VERSION.SDK_INT >= 29) {
@@ -247,48 +254,27 @@ public class ViolaPlayerPlugin extends Plugin {
             }
         }
         try (Cursor c = ctx.getContentResolver().query(base, cols, sel, null, null)) {
-            if (c != null) {
-                while (c.moveToNext()) {
-                    long id = c.getLong(0);
-                    String title = c.getString(1) == null ? "" : c.getString(1);
-                    String artist = fixArtist(c.getString(2), c.getString(4));
-                    String album = c.getString(3) == null ? "" : c.getString(3);
-                    JSONObject t = new JSONObject();
-                    t.put("id", String.valueOf(id));
-                    t.put("title", title);
-                    t.put("artist", artist);
-                    t.put("album", album);
-                    t.put("uri", ContentUris.withAppendedId(base, id).toString());
-                    rows.add(t);
-                }
+            if (c == null) return null;
+            while (c.moveToNext()) {
+                long id = c.getLong(0);
+                JSONObject t = new JSONObject();
+                t.put("id", String.valueOf(id));
+                t.put("title", c.getString(1) == null ? "" : c.getString(1));
+                t.put("artist", fixArtist(c.getString(2), c.getString(4)));
+                t.put("album", c.getString(3) == null ? "" : c.getString(3));
+                t.put("durationMs", c.getLong(5));
+                t.put("uri", ContentUris.withAppendedId(base, id).toString());
+                rows.add(t);
             }
         } catch (Exception e) {
             return null;
         }
         final Collator tr = Collator.getInstance(new Locale("tr", "TR"));
         Collections.sort(rows, (a, b) -> tr.compare(a.optString("title"), b.optString("title")));
-        int hit = -1;
-        for (int i = 0; i < rows.size(); i++) {
-            JSONObject r = rows.get(i);
-            if (want.equals(PresenceSender.trackKey(r.optString("artist"), r.optString("title")))) {
-                hit = i;
-                break;
-            }
-        }
-        if (hit < 0) return null;
-        int from = Math.max(0, hit - 50);
-        int to = Math.min(rows.size(), from + 100);
-        List<MediaItem> items = new ArrayList<>(to - from);
-        try {
-            for (int i = from; i < to; i++) items.add(buildItem(rows.get(i)));
-        } catch (Exception e) {
-            return null;
-        }
-        if (outIndex != null && outIndex.length > 0) outIndex[0] = hit - from;
-        return items;
+        return rows;
     }
 
-    private static MediaItem buildItem(JSONObject t) throws Exception {
+    static MediaItem buildItem(JSONObject t) throws Exception {
         MediaMetadata.Builder md = new MediaMetadata.Builder()
             .setTitle(t.optString("title"))
             .setArtist(t.optString("artist"))
@@ -336,9 +322,16 @@ public class ViolaPlayerPlugin extends Plugin {
     public void getQueue(PluginCall call) {
         withController(c -> {
             JSArray ids = new JSArray();
-            for (int i = 0; i < c.getMediaItemCount(); i++) ids.put(c.getMediaItemAt(i).mediaId);
+            JSArray streamed = new JSArray();
+            for (int i = 0; i < c.getMediaItemCount(); i++) {
+                String id = c.getMediaItemAt(i).mediaId;
+                ids.put(id);
+                PcStreams.Entry pc = PcStreams.get(id);
+                if (pc != null) streamed.put(pcInfo(pc));
+            }
             JSObject r = new JSObject();
             r.put("ids", ids);
+            r.put("pc", streamed);
             r.put("index", c.getCurrentMediaItemIndex());
             call.resolve(r);
         });
@@ -387,37 +380,42 @@ public class ViolaPlayerPlugin extends Plugin {
         }
         final MediaItem item;
         try {
-            MediaItem built = buildItem(t);
-            if (next) {
-                // "Sıradaki" işareti: art arda eklenenler eklenme sırasıyla çalsın diye (a,b,c → a önce) aşağıda aranır
-                android.os.Bundle ex = new android.os.Bundle();
-                ex.putBoolean("vnext", true);
-                built = built.buildUpon().setMediaMetadata(built.mediaMetadata.buildUpon().setExtras(ex).build()).build();
-            }
-            item = built;
+            item = buildItem(t);
         } catch (Exception e) {
             call.reject("Geçersiz şarkı: " + e.getMessage());
             return;
         }
         withController(c -> {
-            int n = c.getMediaItemCount();
-            if (n == 0) {
-                c.setMediaItem(item);
-                c.prepare();
-            } else if (next) {
-                // çalanın hemen arkasındaki, daha önce "sıradaki" diye eklenmiş şarkıların sonuna eklenir
-                int at = Math.min(n, c.getCurrentMediaItemIndex() + 1);
-                while (at < n) {
-                    android.os.Bundle ex = c.getMediaItemAt(at).mediaMetadata.extras;
-                    if (ex == null || !ex.getBoolean("vnext", false)) break;
-                    at++;
-                }
-                c.addMediaItem(at, item);
-            } else {
-                c.addMediaItem(n, item);
-            }
+            insertItem(c, item, next);
             call.resolve();
         });
+    }
+
+    /** addItem'in kuyruk mantığı; karşı cihazdan gelen queueAdd / queueNext komutları da bunu kullanır. */
+    static void insertItem(MediaController c, MediaItem item, boolean next) {
+        int n = c.getMediaItemCount();
+        MediaItem entry = item;
+        if (next) {
+            // "Sıradaki" işareti: art arda eklenenler eklenme sırasıyla çalsın diye (a,b,c → a önce) aşağıda aranır
+            android.os.Bundle ex = new android.os.Bundle();
+            ex.putBoolean("vnext", true);
+            entry = item.buildUpon().setMediaMetadata(item.mediaMetadata.buildUpon().setExtras(ex).build()).build();
+        }
+        if (n == 0) {
+            c.setMediaItem(entry);
+            c.prepare();
+        } else if (next) {
+            // çalanın hemen arkasındaki, daha önce "sıradaki" diye eklenmiş şarkıların sonuna eklenir
+            int at = Math.min(n, c.getCurrentMediaItemIndex() + 1);
+            while (at < n) {
+                android.os.Bundle ex = c.getMediaItemAt(at).mediaMetadata.extras;
+                if (ex == null || !ex.getBoolean("vnext", false)) break;
+                at++;
+            }
+            c.addMediaItem(at, entry);
+        } else {
+            c.addMediaItem(n, entry);
+        }
     }
 
     // ---- Çalma ayarları ----
@@ -566,7 +564,12 @@ public class ViolaPlayerPlugin extends Plugin {
 
     @PluginMethod
     public void play(PluginCall call) {
-        withController(c -> { c.play(); call.resolve(); });
+        withController(c -> {
+            // Hata sonrası (ör. bilgisayara ulaşılamadı) oynatıcı boşta bekler: kaldığı yerden yeniden dene.
+            if (c.getPlaybackState() == Player.STATE_IDLE && c.getMediaItemCount() > 0) c.prepare();
+            c.play();
+            call.resolve();
+        });
     }
 
     @PluginMethod
@@ -657,8 +660,16 @@ public class ViolaPlayerPlugin extends Plugin {
                 Uri uri = Uri.parse(uriStr);
                 final int max = Math.max(48, Math.min(1000, call.getInt("size", 600)));
                 Bitmap bmp = null;
+                if (PcStreams.isPc(uri)) {
+                    byte[] jpeg = PcStreams.cover(getContext(), PcStreams.idOf(uri));
+                    if (jpeg != null) bmp = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.length);
+                    if (bmp == null) {
+                        call.resolve(new JSObject());
+                        return;
+                    }
+                }
                 MediaMetadataRetriever mmr = new MediaMetadataRetriever();
-                try {
+                if (bmp == null) try {
                     mmr.setDataSource(getContext(), uri);
                     byte[] pic = mmr.getEmbeddedPicture();
                     if (pic != null) {

@@ -8,7 +8,6 @@ import { TopBar } from "./TopBar";
 import { PlayerBar } from "./PlayerBar";
 import { RightPanel } from "./RightPanel";
 import { NowPlayingStage } from "./NowPlayingStage";
-import { PeerStrip } from "./components/PeerStrip";
 import { WINDOW_BAR_HEIGHT, WindowTitleBar, isWindowsTauri } from "./WindowTitleBar";
 import { DesktopHome } from "./views/DesktopHome";
 import { DesktopSearch } from "./views/DesktopSearch";
@@ -138,8 +137,6 @@ function DesktopShell() {
               </Routes>
             </div>
           </main>
-
-          <PeerStrip />
         </div>
 
         <RightPanel
